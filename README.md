@@ -165,6 +165,7 @@ flowchart TD
 ```
 linux-secure-stack/
 ├── README.md
+├── docs/            # hướng dẫn làm việc
 ├── report/          # báo cáo kỹ thuật (PDF)
 ├── scripts/         # menu, deploy, backup, restore, healthcheck, logrotate
 ├── configs/
