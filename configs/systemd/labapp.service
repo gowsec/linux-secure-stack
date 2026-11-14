@@ -1,0 +1,16 @@
+[Unit]
+Description=Lab Flask app (gunicorn)
+After=network.target postgresql.service
+
+[Service]
+User=labapp
+Group=labapp
+WorkingDirectory=/opt/labapp
+EnvironmentFile=/etc/labapp/labapp.env
+ExecStart=/opt/labapp/venv/bin/gunicorn --workers 2 --bind 127.0.0.1:8000 app:app
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
