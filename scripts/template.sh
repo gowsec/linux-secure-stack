@@ -16,12 +16,13 @@ IFS=$'\n\t'
 # -----------------------------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
+# shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
 # -----------------------------------------------------------------------------
 # SCRIPT METADATA  (edit these)
 # -----------------------------------------------------------------------------
-readonly SCRIPT_NAME="$(basename "$0")"
+SCRIPT_NAME="$(basename "$0")"; readonly SCRIPT_NAME
 readonly SCRIPT_VERSION="0.1.0"
 readonly SCRIPT_DESC="Short one-line description of what this script does."
 
@@ -31,6 +32,7 @@ readonly SCRIPT_DESC="Short one-line description of what this script does."
 # -----------------------------------------------------------------------------
 # DEFAULTS  (overridden by flags / env vars)
 # -----------------------------------------------------------------------------
+# shellcheck disable=SC2034  # Template: these vars are used in scripts derived from this file
 OPT_VERBOSE=0
 OPT_DRY_RUN=0
 OPT_FORCE=0
@@ -96,10 +98,11 @@ parse_args() {
     set -- "${args[@]}"
 
     while getopts ":hVvnfo:" opt; do
+        # shellcheck disable=SC2034  # Template: OPT_* are used in scripts derived from this file
         case "${opt}" in
             h) usage; exit 0 ;;
             V) echo "${SCRIPT_NAME} v${SCRIPT_VERSION}"; exit 0 ;;
-            v) OPT_VERBOSE=1; LOG_LEVEL="${LOG_DEBUG}" ;;
+            v) OPT_VERBOSE=1; LOG_LEVEL="${LOG_DEBUG}"; export LOG_LEVEL ;;
             n) OPT_DRY_RUN=1 ;;
             f) OPT_FORCE=1 ;;
             o) OPT_OUTPUT="${OPTARG}" ;;
@@ -110,6 +113,7 @@ parse_args() {
     shift $(( OPTIND - 1 ))
 
     # Remaining positional arguments
+    # shellcheck disable=SC2034  # Template placeholder: used in derived scripts
     POSITIONAL_ARGS=("$@")
 }
 

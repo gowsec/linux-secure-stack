@@ -9,6 +9,7 @@ IFS=$'\n\t'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
+# shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
 readonly MENU_TITLE="Linux Secure Stack — Admin Menu"
@@ -39,7 +40,6 @@ draw_menu() {
     clear
     local width=62
     local line; line="$(printf '═%.0s' $(seq 1 "${width}"))"
-    local thin; thin="$(printf '─%.0s' $(seq 1 "${width}"))"
 
     echo -e "${C_BOLD}${C_BLUE}╔${line}╗${C_RESET}"
     printf "${C_BOLD}${C_BLUE}║${C_RESET}${C_WHITE}${C_BOLD}  %-${width}s${C_RESET}${C_BOLD}${C_BLUE}║${C_RESET}\n" \
@@ -59,7 +59,7 @@ draw_menu() {
 
     echo -e "${C_BOLD}${C_BLUE}╚${line}╝${C_RESET}"
     echo
-    printf "${C_BOLD}Enter choice: ${C_RESET}"
+    printf '%s%s%s' "${C_BOLD}${C_MAGENTA}" "Enter choice: " "${C_RESET}"
 }
 
 # Center text within a given width
@@ -229,7 +229,7 @@ Usage: $(basename "$0") [-h] [-n] [-v]
 EOF
                exit 0 ;;
             n) OPT_DRY_RUN=1 ;;
-            v) LOG_LEVEL="${LOG_DEBUG}" ;;
+            v) LOG_LEVEL="${LOG_DEBUG}"; export LOG_LEVEL ;;
             \?) log_error "Unknown option: -${OPTARG}"; exit 2 ;;
         esac
     done

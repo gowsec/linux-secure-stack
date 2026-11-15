@@ -13,10 +13,11 @@ readonly _LIB_SH_LOADED=1
 # CONSTANTS & GLOBALS
 # -----------------------------------------------------------------------------
 readonly LIB_VERSION="1.0.0"
-readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-readonly REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# SC2155: declare and assign separately
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; readonly SCRIPT_DIR
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)";               readonly REPO_ROOT
 readonly LOG_DIR="${REPO_ROOT}/logs"
-readonly TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)";                        readonly TIMESTAMP
 
 # Log level constants (numeric, higher = more verbose)
 readonly LOG_SILENT=0
