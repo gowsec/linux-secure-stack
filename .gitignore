@@ -1,5 +1,5 @@
-   *.env
-   *.key
-   *.pem
-   *.log
-   backups/
+*.env
+*.key
+*.pem
+*.log
+backups/
