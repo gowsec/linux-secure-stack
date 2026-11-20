@@ -1,0 +1,3 @@
+# Record write and attribute changes to local account databases.
+-w /etc/passwd -p wa -k identity-files
+-w /etc/shadow -p wa -k identity-files
