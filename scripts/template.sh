@@ -1,159 +1,133 @@
 #!/usr/bin/env bash
 # =============================================================================
-# template.sh — Boilerplate script for linux-secure-stack
+# template.sh - Khung chuẩn cho mọi script của linux-secure-stack
 #
-# Usage: template.sh [OPTIONS] [ARGS...]
-#
-# Description:
-#   Copy this file and fill in the blanks. Every production script in this
-#   repo should start from this template.
+# Cách dùng: sao chép file này thành scripts/<tên-tool>.sh rồi sửa các phần
+# đánh dấu [EDIT]. Mỗi tool (deploy, backup, restore, healthcheck, logrotate)
+# phải xuất phát từ template này để đạt yêu cầu đề (mục 2.4 và 5.1):
+#   - set -Eeuo pipefail (chữ E giúp trap ERR chạy cả bên trong hàm)
+#   - trap ERR / EXIT / INT / TERM
+#   - getopts (kèm tham số dài) và --help
+#   - ghi log rõ ràng vào /var/log/ops-toolkit/<tên-tool>.log
+#   - mã thoát: 0 OK | 1 lỗi | 2 sai tham số | 3 thiếu điều kiện | 130/143 tín hiệu
 # =============================================================================
-set -euo pipefail
+set -Eeuo pipefail
 IFS=$'\n\t'
 
 # -----------------------------------------------------------------------------
-# SOURCE LIBRARY
+# NẠP THƯ VIỆN  (readlink -f: chạy được cả khi gọi qua symlink)
 # -----------------------------------------------------------------------------
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib.sh
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
 # -----------------------------------------------------------------------------
-# SCRIPT METADATA  (edit these)
+# THÔNG TIN SCRIPT  [EDIT]
 # -----------------------------------------------------------------------------
 SCRIPT_NAME="$(basename "$0")"; readonly SCRIPT_NAME
-readonly SCRIPT_VERSION="0.1.0"
+readonly SCRIPT_VERSION="2.0.0"
 readonly SCRIPT_DESC="Short one-line description of what this script does."
 
-# Optional: redirect all logs to a file as well
-# LOG_FILE="${LOG_DIR}/${SCRIPT_NAME%.sh}_${TIMESTAMP}.log"
+# -----------------------------------------------------------------------------
+# GIÁ TRỊ MẶC ĐỊNH  (OPT_DRY_RUN / OPT_FORCE / OPT_VERBOSE đã được lib.sh khai báo)
+# -----------------------------------------------------------------------------
+OPT_OUTPUT=""                 # ví dụ tùy chọn có giá trị  [EDIT]
+POSITIONAL_ARGS=()
 
 # -----------------------------------------------------------------------------
-# DEFAULTS  (overridden by flags / env vars)
-# -----------------------------------------------------------------------------
-# shellcheck disable=SC2034  # Template: these vars are used in scripts derived from this file
-OPT_VERBOSE=0
-OPT_DRY_RUN=0
-OPT_FORCE=0
-OPT_OUTPUT=""    # example string option
-
-# -----------------------------------------------------------------------------
-# USAGE / HELP
+# TRỢ GIÚP
 # -----------------------------------------------------------------------------
 usage() {
-    cat >&2 <<EOF
-${C_BOLD}${SCRIPT_NAME}${C_RESET} v${SCRIPT_VERSION} — ${SCRIPT_DESC}
+    cat <<EOF
+${SCRIPT_NAME} v${SCRIPT_VERSION} - ${SCRIPT_DESC}
 
-${C_BOLD}USAGE${C_RESET}
+USAGE
     ${SCRIPT_NAME} [OPTIONS] [ARGS...]
 
-${C_BOLD}OPTIONS${C_RESET}
-    -h, --help          Show this help message and exit
-    -V, --version       Print version and exit
-    -v, --verbose       Enable verbose / debug output
-    -n, --dry-run       Simulate actions without making changes
-    -f, --force         Skip confirmation prompts
-    -o, --output FILE   Write output to FILE  (default: stdout)
+OPTIONS
+    -h, --help            Show this help message and exit
+    -V, --version         Print version and exit
+    -v, --verbose         Verbose / debug output
+    -q, --quiet           Only print errors on the console (log file unaffected)
+    -n, --dry-run         Simulate actions without making changes
+    -f, --force           Skip confirmation prompts
+    -o, --output FILE     Write output to FILE (default: stdout)
+    -c, --config FILE     Config file (default: ${CONFIG_FILE})
 
-${C_BOLD}ENVIRONMENT${C_RESET}
-    LOG_LEVEL           0=silent 1=error 2=warn 3=info(default) 4=debug
-    LOG_FILE            Append logs to this file path
-    LOG_NO_COLOR        Set to any value to disable colour output
+ENVIRONMENT
+    LOG_LEVEL             0=silent 1=error 2=warn 3=info (default) 4=debug
+    LOG_FILE              Log file (default: /var/log/ops-toolkit/${SCRIPT_NAME%.sh}.log)
+    LOG_NO_COLOR / NO_COLOR   Disable colours
 
-${C_BOLD}EXAMPLES${C_RESET}
+EXAMPLES
     ${SCRIPT_NAME} -v
-    ${SCRIPT_NAME} --dry-run --output /tmp/out.txt
+    ${SCRIPT_NAME} --dry-run --output=/tmp/out.txt
     sudo ${SCRIPT_NAME} --force
 
-${C_BOLD}EXIT CODES${C_RESET}
+EXIT CODES
     0   Success
     1   General error
     2   Bad usage / invalid arguments
+    3   Precondition failed (not root, disk full, missing command, bad config)
     130 Interrupted (Ctrl-C)
-
+    143 Terminated (SIGTERM)
 EOF
 }
 
+# Lỗi tham số: in thông báo + usage ra stderr, thoát mã 2
+die_usage() {
+    log_error "$*"
+    usage >&2
+    LIB_QUIET_EXIT=1
+    exit "${EX_USAGE}"
+}
+
 # -----------------------------------------------------------------------------
-# ARGUMENT PARSING  (getopts for short flags; manual loop for long flags)
+# PARSE THAM SỐ  (getopts cho tham số ngắn; expand_long_opts đổi --long thành -s)
 # -----------------------------------------------------------------------------
 parse_args() {
-    # Expand long options into short ones before getopts
-    local args=()
-    for arg in "$@"; do
-        case "${arg}" in
-            --help)      args+=("-h") ;;
-            --version)   args+=("-V") ;;
-            --verbose)   args+=("-v") ;;
-            --dry-run)   args+=("-n") ;;
-            --force)     args+=("-f") ;;
-            --output)    args+=("-o") ;;
-            --*)
-                log_error "Unknown option: ${arg}"
-                usage; exit 2 ;;
-            *)           args+=("${arg}") ;;
-        esac
-    done
-    set -- "${args[@]}"
+    if ! expand_long_opts help=h version=V verbose=v quiet=q dry-run=n force=f output=o: config=c: -- "$@"; then
+        usage >&2
+        LIB_QUIET_EXIT=1
+        exit "${EX_USAGE}"
+    fi
+    set -- "${EXPANDED_ARGS[@]}"
 
-    while getopts ":hVvnfo:" opt; do
-        # shellcheck disable=SC2034  # Template: OPT_* are used in scripts derived from this file
+    local opt
+    OPTIND=1
+    while getopts ":hVvqnfo:c:" opt; do
         case "${opt}" in
-            h) usage; exit 0 ;;
-            V) echo "${SCRIPT_NAME} v${SCRIPT_VERSION}"; exit 0 ;;
+            h) usage; LIB_QUIET_EXIT=1; exit "${EX_OK}" ;;
+            V) echo "${SCRIPT_NAME} v${SCRIPT_VERSION} (lib ${LIB_VERSION})"; LIB_QUIET_EXIT=1; exit "${EX_OK}" ;;
             v) OPT_VERBOSE=1; LOG_LEVEL="${LOG_DEBUG}"; export LOG_LEVEL ;;
+            q) LOG_LEVEL="${LOG_ERROR}"; export LOG_LEVEL ;;
             n) OPT_DRY_RUN=1 ;;
             f) OPT_FORCE=1 ;;
             o) OPT_OUTPUT="${OPTARG}" ;;
-            :) log_error "Option -${OPTARG} requires an argument."; usage; exit 2 ;;
-            \?) log_error "Unknown option: -${OPTARG}"; usage; exit 2 ;;
+            c) CONFIG_FILE="${OPTARG}" ;;
+            :) die_usage "Option -${OPTARG} requires an argument." ;;
+            \?) die_usage "Unknown option: -${OPTARG}" ;;
         esac
     done
     shift $(( OPTIND - 1 ))
-
-    # Remaining positional arguments
-    # shellcheck disable=SC2034  # Template placeholder: used in derived scripts
     POSITIONAL_ARGS=("$@")
 }
 
 # -----------------------------------------------------------------------------
-# TRAP — cleanup on exit / signal
-# -----------------------------------------------------------------------------
-_START_TIME="${SECONDS}"
-
-cleanup() {
-    local rc="$?"
-    local elapsed_secs=$(( SECONDS - _START_TIME ))
-
-    spinner_stop 2>/dev/null || true   # stop any dangling spinner
-
-    if (( rc == 0 )); then
-        log_ok "Done. ($(elapsed "${elapsed_secs}"))"
-    elif (( rc == 130 )); then
-        echo >&2
-        log_warn "Interrupted by user."
-    else
-        log_error "Script failed with exit code ${rc}. ($(elapsed "${elapsed_secs}"))"
-    fi
-}
-
-trap 'cleanup' EXIT
-trap 'exit 130' INT TERM
-
-# -----------------------------------------------------------------------------
-# VALIDATION
+# KIỂM TRA ĐIỀU KIỆN TRƯỚC KHI LÀM VIỆC  [EDIT]
 # -----------------------------------------------------------------------------
 validate() {
-    # Add pre-flight checks here, e.g.:
+    load_config || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
     # require_root
-    # require_cmds curl jq systemctl
-    # require_var MY_ENV_VAR
-    :
+    # require_cmds curl systemctl
+    # acquire_lock                       # chặn chạy trùng khi dùng timer
+    # check_disk_space "${BACKUP_DIR}"   # thoát mã 3 nếu thiếu chỗ
 }
 
 # -----------------------------------------------------------------------------
-# CORE LOGIC  (replace with your implementation)
+# LOGIC CHÍNH  [EDIT]
+#   - Lệnh làm thay đổi hệ thống: dùng run_mut (tự bỏ qua khi --dry-run)
+#   - Dọn dẹp riêng: on_exit_register tên_hàm ;  file tạm: make_temp_file biến
 # -----------------------------------------------------------------------------
 run() {
     log_section "Starting ${SCRIPT_NAME} v${SCRIPT_VERSION}"
@@ -163,26 +137,33 @@ run() {
     fi
 
     log_step "Doing the first thing..."
-    # TODO: implement step 1
-    log_ok  "Step 1 complete."
+    # TODO: bước 1
+    log_ok "Step 1 complete."
 
     log_step "Doing the second thing..."
-    # TODO: implement step 2
-    log_ok  "Step 2 complete."
+    # TODO: bước 2
+    log_ok "Step 2 complete."
 
     log_section "All steps completed successfully."
 }
 
 # -----------------------------------------------------------------------------
-# ENTRY POINT
+# ĐIỂM VÀO
+#   Trap được cài ở đây (không phải ở đầu file) để khi file bị `source` trong
+#   lúc kiểm thử thì shell của người kiểm thử không bị chiếm trap.
 # -----------------------------------------------------------------------------
 main() {
+    trap 'lib_on_err "$?" "${LINENO}" "${BASH_COMMAND}"' ERR
+    trap 'lib_on_exit "$?"' EXIT
+    trap 'lib_on_signal INT 2' INT
+    trap 'lib_on_signal TERM 15' TERM
+
     parse_args "$@"
     validate
     run
 }
 
-# Only execute when run directly (not sourced)
+# Chỉ chạy khi thực thi trực tiếp (không chạy khi bị source)
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"
 fi
