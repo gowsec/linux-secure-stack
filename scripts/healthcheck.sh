@@ -27,17 +27,17 @@ OPT_MAIL=0
 OPT_DRY_RUN=0
 OPT_CONFIG="/etc/ops-toolkit/ops.conf"
 
-# Built-in fallbacks (overridden by ops.conf)
-THRESHOLD_CPU=80
+# Built-in fallbacks (overridden by ops.conf) — from contract.md §9
+THRESHOLD_CPU=90
 THRESHOLD_MEM=85
-THRESHOLD_DISK=90
+THRESHOLD_DISK=80
 
-# Services and ports to check (from contract)
+# Services and ports to check — from contract.md §9
 # Format: "service_name:port:bind_addr"  — port/bind empty = skip port check
 SERVICES=(
     "sshd:22:"
-    "tailscaled::"
     "nginx:80:"
+    "nginx:443:"
     "labapp:8000:127.0.0.1"
     "postgresql:5432:127.0.0.1"
 )
@@ -74,6 +74,22 @@ EOF
 # ARG PARSING
 # -----------------------------------------------------------------------------
 parse_args() {
+    # Expand long options → short
+    local args=()
+    for arg in "$@"; do
+        case "${arg}" in
+            --help)    args+=("-h") ;;
+            --version) args+=("-V") ;;
+            --verbose) args+=("-v") ;;
+            --dry-run) args+=("-n") ;;
+            --mail)    args+=("-m") ;;
+            --config)  args+=("-c") ;;
+            --*)       log_error "Unknown option: ${arg}"; usage; exit 2 ;;
+            *)         args+=("${arg}") ;;
+        esac
+    done
+    set -- "${args[@]}"
+
     while getopts ":hVvnc:m" opt; do
         case "${opt}" in
             h) usage; exit 0 ;;
