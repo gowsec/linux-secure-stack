@@ -1,0 +1,51 @@
+# =============================================================================
+# /etc/ops-toolkit/ops.conf - cấu hình chung của bộ công cụ (theo contract.md)
+#
+# Cài đặt:  sudo install -D -m 644 -o root -g root ops.conf.example /etc/ops-toolkit/ops.conf
+# Quy tắc:
+#   - Dạng KEY=VALUE, mỗi dòng một khóa, KHÔNG có lệnh shell (file được parse, không source).
+#   - File phải thuộc root và không ai khác được ghi (chmod 644), nếu không lib.sh từ chối nạp.
+#   - Biến môi trường (ví dụ DISK_THRESHOLD=70 ./healthcheck.sh) ưu tiên hơn file này.
+#   - KHÔNG ghi mật khẩu vào đây.
+# =============================================================================
+
+# --- Ngưỡng cảnh báo (%) ------------------------------------------------------
+CPU_THRESHOLD=90
+RAM_THRESHOLD=85
+DISK_THRESHOLD=80
+# Dung lượng trống tối thiểu (MB) trước khi backup
+MIN_FREE_MB=500
+
+# --- Cảnh báo email (msmtp) -----------------------------------------------------
+ALERT_EMAIL=team-alert@example.com
+#ALERT_FROM=lab-web01@example.com
+
+# --- Dịch vụ & cổng cần kiểm tra ----------------------------------------------------
+WEB_SERVICE=nginx
+APP_SERVICE=labapp
+DB_SERVICE=postgresql
+APP_PORT=8000
+DB_PORT=5432
+# Danh sách cách nhau bằng dấu cách. Mặc định: nginx labapp postgresql / 80 443 8000 5432
+# Có thể thêm các dịch vụ bảo mật, ví dụ:
+#CHECK_SERVICES="nginx labapp postgresql ssh fail2ban auditd tailscaled"
+#CHECK_PORTS="80 443 8000 5432"
+# Endpoint kiểm tra sống của app (đặt rỗng để bỏ qua)
+#HEALTH_URL=http://127.0.0.1:8000/health
+#HEALTH_URL_HOST=
+
+# --- Đường dẫn ứng dụng / web ---------------------------------------------------------
+APP_DIR=/opt/labapp
+WEB_ROOT=/var/www/status
+NGINX_SITES_DIR=/etc/nginx/sites-available
+DB_NAME=labdb
+DB_USER=labapp
+
+# --- Sao lưu (V4) ------------------------------------------------------------------
+BACKUP_DIR=/var/backups/labapp
+RETENTION_DAYS=7
+# IP Tailscale của VM2
+REMOTE_HOST=100.x.x.x
+REMOTE_USER=backupuser
+REMOTE_DIR=/srv/backup/lab-web01
+SSH_KEY=/root/.ssh/backup_ed25519

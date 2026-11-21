@@ -1,283 +1,394 @@
 #!/usr/bin/env bash
 # =============================================================================
-# menu.sh — Interactive admin menu for linux-secure-stack
+# menu.sh - Menu quản trị tương tác của linux-secure-stack (điểm vào bộ công cụ)
 #
-# Usage: sudo ./menu.sh
+# Điều phối 5 công cụ bắt buộc của đề (mục 5.1): deploy, backup, restore,
+# health-check, xoay vòng log. Mỗi công cụ chạy bằng TIẾN TRÌNH RIÊNG
+# (bash <tool>.sh), nên một tool lỗi chỉ được báo mã thoát chứ không làm sập menu.
+#
+# Usage:  sudo ./menu.sh [OPTIONS]        (xem ./menu.sh --help)
 # =============================================================================
-set -euo pipefail
+set -Eeuo pipefail
 IFS=$'\n\t'
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib.sh
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
-readonly MENU_TITLE="Linux Secure Stack — Admin Menu"
-readonly MENU_VERSION="1.0.0"
+readonly MENU_TITLE="Linux Secure Stack - Admin Menu"
+readonly MENU_VERSION="2.0.0"
+readonly MENU_WIDTH=62
+
+# Thư mục chứa các tool (mặc định: cùng thư mục với menu.sh)
+TOOLS_DIR="${OPS_TOOLS_DIR:-${SCRIPT_DIR}}"
+OPT_RUN_KEY=""            # -r KEY : chạy một mục rồi thoát (không tương tác)
+MENU_NONINTERACTIVE=0
 
 # -----------------------------------------------------------------------------
-# MENU ITEM REGISTRY
-# Format: "KEY|LABEL|FUNCTION_NAME|REQUIRES_ROOT"
+# DANH SÁCH MỤC MENU
+# Định dạng: "PHÍM|NHÃN|HÀM_XỬ_LÝ|CẦN_ROOT"
 # -----------------------------------------------------------------------------
 declare -a MENU_ITEMS=(
-    "1|System Update & Upgrade         |menu_system_update    |1"
-    "2|Configure SSH Hardening         |menu_ssh_harden       |1"
-    "3|Setup UFW Firewall              |menu_ufw_setup        |1"
-    "4|Configure Fail2ban              |menu_fail2ban_setup   |1"
-    "5|Setup Auditd                    |menu_auditd_setup     |1"
-    "6|Configure Nginx + SSL           |menu_nginx_setup      |1"
-    "7|Tailscale VPN Status            |menu_tailscale_status |0"
-    "8|View Logs                       |menu_view_logs        |0"
-    "9|System Health Check             |menu_health_check     |0"
-    "s|Show Running Services           |menu_show_services    |0"
-    "q|Quit                            |menu_quit             |0"
+    "1|Deploy Application & Config|menu_deploy|1"
+    "2|Backup System (DB + Web)|menu_backup|1"
+    "3|Restore System from Backup|menu_restore|1"
+    "4|System Health Check|menu_health_check|0"
+    "5|Rotate & Compress Logs|menu_logrotate|1"
+    "6|Service & Port Status|menu_service_status|0"
+    "7|Tailscale Status|menu_tailscale_status|0"
+    "8|System Package Update|menu_system_update|1"
+    "9|View Logs|menu_view_logs|0"
+    "q|Quit|menu_quit|0"
 )
 
 # -----------------------------------------------------------------------------
-# DRAW MENU
+# VẼ MENU  (độ rộng tính trên chữ thuần, màu chỉ bọc bên ngoài nên không lệch cột)
 # -----------------------------------------------------------------------------
+_menu_row_center() {   # VĂN_BẢN MÀU
+    local text="${1:0:${MENU_WIDTH}}" color="${2:-}"
+    local len="${#text}"
+    local left=$(( (MENU_WIDTH - len) / 2 ))
+    local right=$(( MENU_WIDTH - len - left ))
+    printf '%s║%s%*s%s%s%s%*s%s%s║%s\n' \
+        "${C_BOLD}${C_BLUE}" "${C_RESET}" \
+        "${left}" "" "${color}" "${text}" "${C_RESET}" "${right}" "" \
+        "${C_BOLD}${C_BLUE}" "${C_RESET}"
+}
+
 draw_menu() {
-    clear
-    local width=62
-    local line; line="$(printf '═%.0s' $(seq 1 "${width}"))"
+    if [[ -t 1 ]]; then clear 2>/dev/null || true; fi
+    local line item key label func root badge
+    printf -v line '%*s' "${MENU_WIDTH}" ''
+    line="${line// /═}"
 
-    echo -e "${C_BOLD}${C_BLUE}╔${line}╗${C_RESET}"
-    printf "${C_BOLD}${C_BLUE}║${C_RESET}${C_WHITE}${C_BOLD}  %-${width}s${C_RESET}${C_BOLD}${C_BLUE}║${C_RESET}\n" \
-           "$(center_text "${MENU_TITLE}" "${width}")"
-    printf "${C_BOLD}${C_BLUE}║${C_RESET}${C_DIM}  %-${width}s${C_RESET}${C_BOLD}${C_BLUE}║${C_RESET}\n" \
-           "$(center_text "v${MENU_VERSION}  |  $(date '+%A, %d %b %Y %H:%M')" "${width}")"
-    echo -e "${C_BOLD}${C_BLUE}╠${line}╣${C_RESET}"
+    printf '%s╔%s╗%s\n' "${C_BOLD}${C_BLUE}" "${line}" "${C_RESET}"
+    _menu_row_center "${MENU_TITLE}" "${C_WHITE}${C_BOLD}"
+    _menu_row_center "v${MENU_VERSION} | $(date '+%a, %d %b %Y %H:%M') | ${HOSTNAME%%.*}" "${C_DIM}"
+    printf '%s╠%s╣%s\n' "${C_BOLD}${C_BLUE}" "${line}" "${C_RESET}"
 
-    local item key label
     for item in "${MENU_ITEMS[@]}"; do
-        IFS='|' read -r key label _func _root <<< "${item}"
-        local root_badge=""
-        [[ "${_root}" == "1" ]] && root_badge="${C_RED}[root]${C_RESET}"
-        printf "${C_BOLD}${C_BLUE}║${C_RESET}  ${C_CYAN}${C_BOLD}%s${C_RESET}  ${C_WHITE}%-38s${C_RESET} %-10b${C_BOLD}${C_BLUE}║${C_RESET}\n" \
-               "${key}" "${label}" "${root_badge}"
+        IFS='|' read -r key label func root <<< "${item}"
+        badge=""
+        if [[ "${root}" == "1" ]]; then badge="[root]"; fi
+        # 2 + 1 + 2 + 38 + 1 + 6 = 50 ký tự hiển thị; phần còn lại là khoảng trắng đệm
+        printf '%s║%s  %s%s%s  %s%-38s%s %s%-6s%s%*s%s║%s\n' \
+            "${C_BOLD}${C_BLUE}" "${C_RESET}" \
+            "${C_CYAN}${C_BOLD}" "${key}" "${C_RESET}" \
+            "${C_WHITE}" "${label}" "${C_RESET}" \
+            "${C_RED}" "${badge}" "${C_RESET}" \
+            $(( MENU_WIDTH - 50 )) "" \
+            "${C_BOLD}${C_BLUE}" "${C_RESET}"
     done
 
-    echo -e "${C_BOLD}${C_BLUE}╚${line}╝${C_RESET}"
-    echo
-    printf '%s%s%s' "${C_BOLD}${C_MAGENTA}" "Enter choice: " "${C_RESET}"
+    printf '%s╚%s╝%s\n\n' "${C_BOLD}${C_BLUE}" "${line}" "${C_RESET}"
+    printf '%s%sEnter choice: %s' "${C_BOLD}" "${C_MAGENTA}" "${C_RESET}"
 }
 
-# Center text within a given width
-center_text() {
-    local text="$1"
-    local width="$2"
-    local text_len="${#text}"
-    local pad=$(( (width - text_len) / 2 ))
-    printf '%*s%s%*s' "${pad}" '' "${text}" "$(( width - text_len - pad ))" ''
-}
-
-# -----------------------------------------------------------------------------
-# PAUSE HELPER
-# -----------------------------------------------------------------------------
 pause() {
-    echo
-    read -r -p "${C_DIM}Press [Enter] to return to menu...${C_RESET}" _
+    if (( MENU_NONINTERACTIVE )) || [[ ! -t 0 ]]; then return 0; fi
+    printf '\n%sPress [Enter] to return to menu...%s' "${C_DIM}" "${C_RESET}" >&2
+    read -r _ || true
 }
 
 # -----------------------------------------------------------------------------
-# MENU HANDLERS  — replace stubs with real scripts / function calls
+# GỌI TOOL: bash <tool> [--dry-run] [args...]   -> trả mã thoát của tool
 # -----------------------------------------------------------------------------
-
-menu_system_update() {
-    log_section "System Update & Upgrade"
-    if (( OPT_DRY_RUN )); then
-        log_warn "DRY-RUN: would run apt update && apt upgrade -y"
-        pause; return
+run_tool() {
+    local IFS=' '                 # IFS toàn cục là $'\n\t' -> "$*" cần nối bằng dấu cách
+    local tool="$1"; shift
+    local path="${TOOLS_DIR}/${tool}" rc=0
+    local -a pass=()
+    if (( OPT_DRY_RUN )); then pass+=(--dry-run); fi
+    if [[ ! -f "${path}" ]]; then
+        log_error "Tool not found: ${path} (chưa được triển khai?)"
+        return "${EX_PRECOND}"
     fi
-    ask_yes_no "Proceed with apt update && apt full-upgrade?" || { log_warn "Skipped."; pause; return; }
-    apt update && apt full-upgrade -y
-    log_ok "System updated."
-    pause
+    log_info "Running: ${tool} ${pass[*]:-} $*"
+    bash "${path}" "${pass[@]}" "$@" || rc=$?
+    if (( rc == 0 )); then
+        log_ok "${tool} finished successfully."
+    else
+        log_error "${tool} exited with code ${rc}."
+    fi
+    return "${rc}"
 }
 
-menu_ssh_harden() {
-    log_section "SSH Hardening"
-    log_warn "TODO: call scripts/hardening/ssh-harden.sh"
-    # run_cmd bash "${SCRIPT_DIR}/hardening/ssh-harden.sh"
+# Mẫu chung cho mục menu chỉ việc chạy một tool
+_menu_tool() {   # TIÊU_ĐỀ TOOL [ARGS...]
+    local title="$1" tool="$2" rc=0
+    shift 2
+    log_section "${title}"
+    run_tool "${tool}" "$@" || rc=$?
     pause
+    return "${rc}"
 }
 
-menu_ufw_setup() {
-    log_section "UFW Firewall Setup"
-    log_warn "TODO: call scripts/hardening/ufw-setup.sh"
+# -----------------------------------------------------------------------------
+# CÁC MỤC MENU
+# (Lưu ý: handler được gọi trong ngữ cảnh `||` nên `set -e` KHÔNG có hiệu lực bên
+#  trong chúng; vì vậy mọi lệnh có thể lỗi đều được kiểm tra rõ ràng bằng if/||.)
+# -----------------------------------------------------------------------------
+menu_deploy()  { _menu_tool "Deploy Application & Config" deploy.sh; }
+menu_backup()  { _menu_tool "Backup System (DB + Web)" backup.sh; }
+menu_restore() { _menu_tool "Restore System from Backup" restore.sh; }
+
+menu_health_check() {
+    local rc=0
+    log_section "System Health Check"
+    if [[ -f "${TOOLS_DIR}/healthcheck.sh" ]]; then
+        run_tool healthcheck.sh || rc=$?
+    else
+        log_warn "healthcheck.sh chưa có: dùng bộ kiểm tra tích hợp trong lib.sh."
+        if load_config; then
+            health_run || rc=$?
+        else
+            log_error "Invalid configuration: ${CONFIG_FILE}"
+            rc="${EX_PRECOND}"
+        fi
+    fi
     pause
+    return "${rc}"
 }
 
-menu_fail2ban_setup() {
-    log_section "Fail2ban Setup"
-    log_warn "TODO: call scripts/hardening/fail2ban-setup.sh"
+# Giao diện logrotate.sh dự kiến:  logrotate.sh [--dry-run] -k SỐ_THẾ_HỆ FILE
+menu_logrotate() {
+    local target="" keep="" rc=0
+    log_section "Rotate & Compress Logs"
+    if ! ask_input "Log file to rotate" target "${LOG_FILE:-${LOG_DIR}/menu.log}"; then pause; return 1; fi
+    if ! ask_input "Generations to keep" keep "7"; then pause; return 1; fi
+    if [[ ! "${keep}" =~ ^[0-9]+$ ]] || (( keep < 1 )); then
+        log_error "Invalid number of generations: '${keep}'"
+        pause
+        return "${EX_USAGE}"
+    fi
+    run_tool logrotate.sh -k "${keep}" "${target}" || rc=$?
     pause
+    return "${rc}"
 }
 
-menu_auditd_setup() {
-    log_section "Auditd Setup"
-    log_warn "TODO: call scripts/hardening/auditd-setup.sh"
+menu_service_status() {
+    local item
+    local -a items
+    log_section "Service & Port Status"
+    load_config || log_warn "Configuration problem: using what could be loaded."
+    {
+        local IFS=' '
+        read -r -a items <<< "${CHECK_SERVICES}"
+        for item in "${items[@]}"; do
+            if service_is_active "${item}"; then
+                printf '  %sactive  %s  service %s\n' "${C_GREEN}" "${C_RESET}" "${item}"
+            else
+                printf '  %sINACTIVE%s  service %s\n' "${C_RED_B}" "${C_RESET}" "${item}"
+            fi
+        done
+        read -r -a items <<< "${CHECK_PORTS}"
+        for item in "${items[@]}"; do
+            if port_is_listening "${item}"; then
+                printf '  %slistening%s port %s\n' "${C_GREEN}" "${C_RESET}" "${item}"
+            else
+                printf '  %sCLOSED   %s  port %s\n' "${C_RED_B}" "${C_RESET}" "${item}"
+            fi
+        done
+    }
+    if command -v systemctl &>/dev/null && ask_yes_no "List ALL running services?" n; then
+        systemctl list-units --type=service --state=running --no-pager || true
+    fi
     pause
-}
-
-menu_nginx_setup() {
-    log_section "Nginx + SSL"
-    log_warn "TODO: call scripts/app/nginx-setup.sh"
-    pause
+    return 0
 }
 
 menu_tailscale_status() {
-    log_section "Tailscale VPN Status"
+    log_section "Tailscale Status"
     if command -v tailscale &>/dev/null; then
-        tailscale status
+        tailscale status || log_warn "tailscale status returned an error."
+        tailscale ip -4 2>/dev/null || true
     else
-        log_warn "tailscale not installed."
+        log_warn "tailscale is not installed."
     fi
     pause
+    return 0
+}
+
+menu_system_update() {
+    local rc=0
+    log_section "System Package Update"
+    if ! ask_yes_no "Run a full package update/upgrade?"; then
+        log_warn "Skipped."
+        pause
+        return 0
+    fi
+    if command -v apt-get &>/dev/null; then
+        run_mut apt-get update || rc=$?
+        if (( rc == 0 )); then run_mut apt-get upgrade -y || rc=$?; fi
+    elif command -v dnf &>/dev/null; then
+        run_mut dnf upgrade -y || rc=$?
+    else
+        log_error "No supported package manager found (apt-get/dnf)."
+        rc="${EX_PRECOND}"
+    fi
+    if (( rc == 0 )); then log_ok "Packages updated."; fi
+    pause
+    return "${rc}"
 }
 
 menu_view_logs() {
+    local f choice
+    local -a files=()
     log_section "View Logs"
-
-    local log_choices=(
-        "syslog      → /var/log/syslog"
-        "auth        → /var/log/auth.log"
-        "fail2ban    → /var/log/fail2ban.log"
-        "ufw         → /var/log/ufw.log"
-        "nginx       → /var/log/nginx/error.log"
-        "audit       → /var/log/audit/audit.log"
-        "back"
-    )
-
-    local PS3="${C_BOLD}Select log: ${C_RESET}"
-    select choice in "${log_choices[@]}"; do
-        [[ "${choice}" == "back" ]] && break
-        local log_file
-        log_file="$(echo "${choice}" | awk -F'→' '{print $2}' | tr -d ' ')"
-        if [[ -f "${log_file}" ]]; then
-            less -R "${log_file}"
-        else
-            log_warn "File not found: ${log_file}"
-        fi
-        break
+    shopt -s nullglob
+    for f in "${LOG_DIR}"/*.log /var/log/syslog /var/log/auth.log /var/log/fail2ban.log \
+             /var/log/ufw.log /var/log/nginx/access.log /var/log/nginx/error.log \
+             /var/log/audit/audit.log; do
+        if [[ -r "${f}" ]]; then files+=("${f}"); fi
     done
-    pause
-}
-
-menu_show_services() {
-    log_section "Running Services"
-    systemctl list-units --type=service --state=running --no-pager
-    pause
-}
-
-menu_health_check() {
-    log_section "System Health Check"
-
-    local w=30
-    printf "${C_BOLD}%-${w}s${C_RESET} %s\n" "Hostname:"        "$(hostname -f)"
-    printf "${C_BOLD}%-${w}s${C_RESET} %s\n" "Kernel:"          "$(uname -r)"
-    printf "${C_BOLD}%-${w}s${C_RESET} %s\n" "Uptime:"          "$(uptime -p 2>/dev/null || uptime)"
-    printf "${C_BOLD}%-${w}s${C_RESET} %s\n" "Load avg:"        "$(cut -d' ' -f1-3 /proc/loadavg)"
-    printf "${C_BOLD}%-${w}s${C_RESET} %s\n" "Memory:"          "$(free -h | awk '/^Mem/{printf "%s used / %s total", $3, $2}')"
-    printf "${C_BOLD}%-${w}s${C_RESET} %s\n" "Disk (/):"        "$(df -h / | awk 'NR==2{printf "%s used / %s total (%s)", $3, $2, $5}')"
-    printf "${C_BOLD}%-${w}s${C_RESET} %s\n" "IP address:"      "$(hostname -I | awk '{print $1}')"
-
-    echo
-    printf "${C_BOLD}%-${w}s${C_RESET} " "SSH:"
-    service_is_active sshd && echo "${C_GREEN}active${C_RESET}" || echo "${C_RED}inactive${C_RESET}"
-
-    printf "${C_BOLD}%-${w}s${C_RESET} " "UFW:"
-    if command -v ufw &>/dev/null; then
-        ufw status | grep -q "Status: active" && echo "${C_GREEN}active${C_RESET}" || echo "${C_RED}inactive${C_RESET}"
-    else
-        echo "${C_DIM}not installed${C_RESET}"
+    shopt -u nullglob
+    if (( ${#files[@]} == 0 )); then
+        log_warn "No readable log files found."
+        pause
+        return 0
     fi
-
-    printf "${C_BOLD}%-${w}s${C_RESET} " "Fail2ban:"
-    service_is_active fail2ban && echo "${C_GREEN}active${C_RESET}" || echo "${C_RED}inactive${C_RESET}"
-
-    printf "${C_BOLD}%-${w}s${C_RESET} " "Nginx:"
-    service_is_active nginx && echo "${C_GREEN}active${C_RESET}" || echo "${C_RED}inactive${C_RESET}"
-
-    printf "${C_BOLD}%-${w}s${C_RESET} " "Tailscale:"
-    service_is_active tailscaled && echo "${C_GREEN}active${C_RESET}" || echo "${C_DIM}inactive${C_RESET}"
-
+    local i
+    for (( i = 0; i < ${#files[@]}; i++ )); do
+        printf '  %s%2d%s  %s\n' "${C_CYAN}" $(( i + 1 )) "${C_RESET}" "${files[i]}"
+    done
+    printf '\n%sSelect log number (Enter = back): %s' "${C_BOLD}" "${C_RESET}"
+    if ! read -r choice; then echo; return 0; fi
+    choice="${choice//[[:space:]]/}"
+    if [[ -z "${choice}" ]]; then return 0; fi
+    if [[ ! "${choice}" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > ${#files[@]} )); then
+        log_warn "Invalid selection: '${choice}'"
+        pause
+        return "${EX_USAGE}"
+    fi
+    f="${files[choice-1]}"
+    if [[ -t 1 ]] && command -v less &>/dev/null; then
+        less -R +G "${f}" || true
+    else
+        tail -n 200 "${f}" || true
+    fi
     pause
+    return 0
 }
 
 menu_quit() {
     log_info "Goodbye."
-    exit 0
+    LIB_QUIET_EXIT=1
+    exit "${EX_OK}"
 }
 
 # -----------------------------------------------------------------------------
-# ARGUMENT PARSING
+# THAM SỐ DÒNG LỆNH
 # -----------------------------------------------------------------------------
-OPT_DRY_RUN=0
-
-parse_args() {
-    while getopts ":hnv" opt; do
-        case "${opt}" in
-            h) cat >&2 <<EOF
+usage() {
+    cat <<EOF
 ${MENU_TITLE} v${MENU_VERSION}
 
-Usage: $(basename "$0") [-h] [-n] [-v]
+USAGE
+    $(basename "$0") [OPTIONS]
 
-  -h   Show this help
-  -n   Dry-run mode (no changes)
-  -v   Verbose / debug output
+OPTIONS
+    -h, --help         Show this help message and exit
+    -V, --version      Print version and exit
+    -v, --verbose      Verbose / debug output
+    -n, --dry-run      Pass --dry-run to every tool (no changes are made)
+    -r, --run KEY      Run one menu item non-interactively, then exit
+                       (KEY: 1 deploy, 2 backup, 3 restore, 4 health,
+                        5 logrotate, 6 status, 7 tailscale, 8 update, 9 logs)
+
+ENVIRONMENT
+    OPS_TOOLS_DIR      Directory holding deploy.sh, backup.sh, ... (default: this directory)
+    LOG_LEVEL / LOG_FILE / LOG_NO_COLOR   See lib.sh
+
+EXIT CODES
+    0 OK | 1 error | 2 bad usage | 3 precondition failed (e.g. root required)
+    In --run mode the exit code is the one returned by the tool.
 EOF
-               exit 0 ;;
+}
+
+parse_args() {
+    if ! expand_long_opts help=h version=V verbose=v dry-run=n run=r: -- "$@"; then
+        usage >&2
+        LIB_QUIET_EXIT=1
+        exit "${EX_USAGE}"
+    fi
+    set -- "${EXPANDED_ARGS[@]}"
+
+    local opt
+    OPTIND=1
+    while getopts ":hVvnr:" opt; do
+        case "${opt}" in
+            h) usage; LIB_QUIET_EXIT=1; exit "${EX_OK}" ;;
+            V) echo "menu.sh v${MENU_VERSION} (lib ${LIB_VERSION})"; LIB_QUIET_EXIT=1; exit "${EX_OK}" ;;
+            v) OPT_VERBOSE=1; LOG_LEVEL="${LOG_DEBUG}"; export LOG_LEVEL ;;
             n) OPT_DRY_RUN=1 ;;
-            v) LOG_LEVEL="${LOG_DEBUG}"; export LOG_LEVEL ;;
-            \?) log_error "Unknown option: -${OPTARG}"; exit 2 ;;
+            r) OPT_RUN_KEY="${OPTARG}" ;;
+            :) log_error "Option -${OPTARG} requires an argument."; usage >&2; LIB_QUIET_EXIT=1; exit "${EX_USAGE}" ;;
+            \?) log_error "Unknown option: -${OPTARG}"; usage >&2; LIB_QUIET_EXIT=1; exit "${EX_USAGE}" ;;
         esac
     done
 }
 
 # -----------------------------------------------------------------------------
-# DISPATCH
+# ĐIỀU PHỐI: tìm mục theo phím, kiểm tra root, gọi handler, trả mã thoát của nó
 # -----------------------------------------------------------------------------
 dispatch() {
-    local choice="$1"
-    local item key func requires_root
-
+    local choice="${1,,}" item key label func root rc=0
     for item in "${MENU_ITEMS[@]}"; do
-        IFS='|' read -r key _label func requires_root <<< "${item}"
+        IFS='|' read -r key label func root <<< "${item}"
         if [[ "${key}" == "${choice}" ]]; then
-            if [[ "${requires_root}" == "1" ]] && [[ "${EUID}" -ne 0 ]]; then
-                log_error "Option '${key}' requires root. Re-run with sudo."
+            if [[ "${root}" == "1" ]] && (( EUID != 0 )); then
+                log_error "Option '${key}' (${label}) requires root. Re-run with sudo."
                 pause
-                return
+                return "${EX_PRECOND}"
             fi
-            # Strip leading/trailing whitespace from func name
-            func="${func// /}"
-            if declare -f "${func}" &>/dev/null; then
-                "${func}"
-            else
-                log_error "Handler not implemented: ${func}"
-                pause
+            if declare -F "${func}" >/dev/null; then
+                "${func}" || rc=$?
+                return "${rc}"
             fi
-            return
+            log_error "Handler not implemented: ${func}"
+            pause
+            return "${EX_ERR}"
         fi
     done
-
-    log_warn "Invalid choice: '${choice}'. Please try again."
-    sleep 1
+    log_warn "Invalid choice: '${1}'. Please try again."
+    if [[ -t 0 ]]; then sleep 1; fi
+    return "${EX_USAGE}"
 }
 
 # -----------------------------------------------------------------------------
-# MAIN LOOP
+# VÒNG LẶP CHÍNH
 # -----------------------------------------------------------------------------
 main() {
+    trap 'lib_on_err "$?" "${LINENO}" "${BASH_COMMAND}"' ERR
+    trap 'lib_on_exit "$?"' EXIT
+    trap 'lib_on_signal INT 2' INT
+    trap 'lib_on_signal TERM 15' TERM
+
     parse_args "$@"
 
+    # Chế độ không tương tác: menu.sh -r 4
+    if [[ -n "${OPT_RUN_KEY}" ]]; then
+        local rc=0
+        MENU_NONINTERACTIVE=1
+        dispatch "${OPT_RUN_KEY}" || rc=$?
+        exit "${rc}"
+    fi
+
+    local choice
     while true; do
         draw_menu
-        local choice
-        read -r choice
-        dispatch "${choice}"
+        choice=""
+        if ! read -r choice; then          # Ctrl-D / hết dữ liệu vào
+            echo
+            log_info "End of input: leaving menu."
+            break
+        fi
+        choice="${choice//[[:space:]]/}"
+        if [[ -z "${choice}" ]]; then continue; fi
+        dispatch "${choice}" || true       # lỗi của một mục không làm sập menu
     done
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

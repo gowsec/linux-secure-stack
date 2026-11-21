@@ -27,7 +27,7 @@ Quy tắc:
 | Vai trò | Web, app, DB, bảo mật, bộ công cụ | Nhận sao lưu |
 | CPU / RAM / đĩa | 2 vCPU / 2 GB / 25 GB | 1 vCPU / 1 GB / 10 GB + đĩa dữ liệu 10 GB |
 | Card mạng VirtualBox | NAT | NAT |
-| IP Tailscale | `100.113.123.14` | `<điền>` |
+| IP Tailscale | `100.113.123.14` | `100.90.249.39` |
 | Tài khoản chung nhận backup | không có | `backupuser` |
 
 Mỗi thành viên có **tài khoản riêng** (non-root, có sudo) trên mỗi VM, đặt theo tên của mình, đăng nhập bằng khóa ed25519 riêng. Không dùng chung tài khoản. Hướng dẫn chi tiết trong `tailscale-vm1-setup.md`.

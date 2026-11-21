@@ -150,15 +150,15 @@ flowchart TD
 
 ## Thành viên và phân công
 
-| Họ và tên | MSSV | Vai trò | Nhiệm vụ chính |
-|---|---|---|---|
-| _(điền tên)_ | _(điền MSSV)_ | **V1**: Hạ tầng & mạng | Dựng VM1/VM2, mạng, hostname, user sudo, fstab, SSH hardening, UFW, sơ đồ VM |
-| _(điền tên)_ | _(điền MSSV)_ | **V2**: Reverse proxy & bảo mật web | Nginx, virtual host, TLS tự ký, redirect 80→443, fail2ban, auditd, Lynis |
-| _(điền tên)_ | _(điền MSSV)_ | **V3**: Ứng dụng & systemd | Ứng dụng web (endpoint đọc/ghi), systemd unit, EnvironmentFile, journald |
-| _(điền tên)_ | _(điền MSSV)_ | **V4**: CSDL & sao lưu | CSDL, role tối thiểu, bind localhost, backup, restore, retention, rsync |
-| _(điền tên)_ | _(điền MSSV)_ | **V5**: Tự động hóa & cảnh báo | Menu CLI, deploy + rollback, health-check, logrotate, msmtp, shellcheck |
+| Họ và tên | Vai trò | Nhiệm vụ chính |
+|---|---|---|
+| Trương Minh Quang | **V1**: Hạ tầng & mạng | Dựng VM1/VM2, mạng, hostname, user sudo, fstab, SSH hardening, UFW, sơ đồ VM |
+| Lê Duy Tài | **V2**: Reverse proxy & bảo mật web | Nginx, virtual host, TLS tự ký, redirect 80→443, fail2ban, auditd, Lynis |
+| Hoàng Diễm Phương | **V3**: Ứng dụng & systemd | Ứng dụng web (endpoint đọc/ghi), systemd unit, EnvironmentFile, journald |
+| Đỗ Quỳnh | **V4**: CSDL & sao lưu | CSDL, role tối thiểu, bind localhost, backup, restore, retention, rsync |
+| Lâm Tuấn Khanh  | **V5**: Tự động hóa & cảnh báo | Menu CLI, deploy + rollback, health-check, logrotate, msmtp, shellcheck |
 
-> Mỗi thành viên phụ trách phần của mình **và** phải nắm tổng thể hệ thống để trả lời vấn đáp.
+> Mỗi thành viên phụ trách phần của mình và phải nắm tổng thể hệ thống để trả lời vấn đáp.
 
 ## Cấu trúc thư mục
 
