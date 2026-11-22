@@ -49,7 +49,7 @@ _menu_row_center() {   # VĂN_BẢN MÀU
     local len="${#text}"
     local left=$(( (MENU_WIDTH - len) / 2 ))
     local right=$(( MENU_WIDTH - len - left ))
-    printf '%s║%s%*s%s%s%s%*s%s%s║%s\n' \
+    printf '%s║%s%*s%s%s%s%*s%s║%s\n' \
         "${C_BOLD}${C_BLUE}" "${C_RESET}" \
         "${left}" "" "${color}" "${text}" "${C_RESET}" "${right}" "" \
         "${C_BOLD}${C_BLUE}" "${C_RESET}"

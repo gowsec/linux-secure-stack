@@ -24,27 +24,6 @@ source "${SCRIPT_DIR}/lib.sh"
 # -----------------------------------------------------------------------------
 # THÔNG TIN SCRIPT & GIÁ TRỊ MẶC ĐỊNH
 # -----------------------------------------------------------------------------
-# shellcheck disable=SC2034
-# shellcheck disable=SC2034
-OPT_VERBOSE=0
-OPT_MAIL=0
-OPT_DRY_RUN=0
-OPT_CONFIG="/etc/ops-toolkit/ops.conf"
-
-# Built-in fallbacks (overridden by ops.conf) — from contract.md §9
-THRESHOLD_CPU=90
-THRESHOLD_MEM=85
-THRESHOLD_DISK=80
-
-# Services and ports to check — from contract.md §9
-# Format: "service_name:port:bind_addr"  — port/bind empty = skip port check
-SERVICES=(
-    "sshd:22:"
-    "nginx:80:"
-    "nginx:443:"
-    "labapp:8000:127.0.0.1"
-    "postgresql:5432:127.0.0.1"
-)
 SCRIPT_NAME="$(basename "$0")"; readonly SCRIPT_NAME
 readonly SCRIPT_VERSION="2.0.0"
 readonly SCRIPT_DESC="Monitor CPU, RAM, disk, services, ports, and HTTP health"
