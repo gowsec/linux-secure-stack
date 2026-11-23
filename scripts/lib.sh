@@ -746,11 +746,19 @@ ram_usage_pct() {
         }' /proc/meminfo
 }
 
-# % dung lượng đã dùng của phân vùng chứa PATH (mặc định /)
-disk_usage_pct() { df -P -- "${1:-/}" | awk 'NR==2 { gsub("%", "", $5); print $5 }'; }
+# % dung lượng đã dùng của phân vùng chứa PATH (mặc định /; tự lùi về thư mục cha nếu PATH chưa tạo)
+disk_usage_pct() {
+    local p="${1:-/}"
+    while [[ ! -e "${p}" && "${p}" != "/" && "${p}" != "." ]]; do p="$(dirname -- "${p}")"; done
+    df -P -- "${p}" | awk 'NR==2 { gsub("%", "", $5); print $5 }'
+}
 
-# Dung lượng trống (MB) của phân vùng chứa PATH
-disk_free_mb() { df -Pm -- "${1:-/}" | awk 'NR==2 { print $4 }'; }
+# Dung lượng trống (MB) của phân vùng chứa PATH (tự lùi về thư mục cha nếu PATH chưa tạo)
+disk_free_mb() {
+    local p="${1:-/}"
+    while [[ ! -e "${p}" && "${p}" != "/" && "${p}" != "." ]]; do p="$(dirname -- "${p}")"; done
+    df -Pm -- "${p}" | awk 'NR==2 { print $4 }'
+}
 
 # check_disk_space PATH [MB_cần=MIN_FREE_MB]  -> thoát mã 3 nếu không đủ chỗ
 #   (V4: gọi đầu backup.sh để câu "2 giờ sáng đĩa đầy thì sao?" có lời đáp thật)
