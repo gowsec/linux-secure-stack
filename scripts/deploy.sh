@@ -150,7 +150,7 @@ parse_args() {
 # KIỂM TRA ĐIỀU KIỆN TRƯỚC KHI CHẠY (VALIDATE)
 # -----------------------------------------------------------------------------
 validate() {
-    load_config || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
+    load_config "${CONFIG_FILE}" || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
     require_root
     require_cmds systemctl curl cp mkdir rm chmod chown
     acquire_lock "deploy"
@@ -274,12 +274,15 @@ step_install() {
             rm -rf "${APP_DIR}/__pycache__" "${APP_DIR}"/*.pyc "${APP_DIR}/.git" 2>/dev/null || true
         fi
 
-        # Thiết lập user/group và phân quyền cho app (chown labapp:labapp, dirs 750, files 640)
+        # Thiết lập user/group và phân quyền cho app (chown labapp:labapp, dirs 755, files 640, giữ nguyên quyền thực thi của venv)
         if id "${APP_USER}" &>/dev/null; then
             chown -R "${APP_USER}:${APP_GROUP}" "${APP_DIR}"
         fi
-        find "${APP_DIR}" -type d -exec chmod 750 {} + 2>/dev/null || true
-        find "${APP_DIR}" -type f -exec chmod 640 {} + 2>/dev/null || true
+        find "${APP_DIR}" -type d -exec chmod 755 {} + 2>/dev/null || true
+        find "${APP_DIR}" -path "${APP_DIR}/venv" -prune -o -type f -exec chmod 640 {} + 2>/dev/null || true
+        if [[ -d "${APP_DIR}/venv/bin" ]]; then
+            chmod -R 755 "${APP_DIR}/venv/bin" 2>/dev/null || true
+        fi
         log_ok "Application files deployed and permissions set (${APP_USER}:${APP_GROUP})."
     else
         log_warn "Source app directory not found at '${SRC_DIR}/app'. Skipping app code copy."
@@ -479,6 +482,7 @@ do_rollback() {
                 cp -a "${_SNAPSHOT_DIR}/app/." "${APP_DIR}/" || true
             fi
             if id "${APP_USER}" &>/dev/null; then chown -R "${APP_USER}:${APP_GROUP}" "${APP_DIR}" || true; fi
+            if [[ -d "${APP_DIR}/venv/bin" ]]; then chmod -R 755 "${APP_DIR}/venv/bin" 2>/dev/null || true; fi
         fi
 
         # 2. Phục hồi Webroot
@@ -541,9 +545,15 @@ on_exit_register deploy_rollback_hook
 # DỌN DẸP BẢN SNAPSHOT CŨ (Giữ lại 5 bản gần nhất)
 # -----------------------------------------------------------------------------
 prune_deploy_snapshots() {
+    [[ -d "${SNAPSHOT_BASE_DIR}" ]] || return 0
     local max_keep=5
     local -a old_snaps=()
-    mapfile -t old_snaps < <(find "${SNAPSHOT_BASE_DIR}" -maxdepth 1 -type d -name "snap_*" 2>/dev/null | sort -r | tail -n "+$(( max_keep + 1 ))")
+    mapfile -t old_snaps < <(
+        find "${SNAPSHOT_BASE_DIR}" -maxdepth 1 -type d -name "snap_*" 2>/dev/null \
+            | sort -r \
+            | tail -n "+$(( max_keep + 1 ))" \
+            || true
+    )
 
     if (( ${#old_snaps[@]} > 0 )); then
         log_debug "Pruning ${#old_snaps[@]} old snapshot(s) beyond retention..."
