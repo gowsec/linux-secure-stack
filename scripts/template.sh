@@ -117,7 +117,7 @@ parse_args() {
 # KIỂM TRA ĐIỀU KIỆN TRƯỚC KHI LÀM VIỆC  [EDIT]
 # -----------------------------------------------------------------------------
 validate() {
-    load_config || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
+    load_config "${CONFIG_FILE}" || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
     # require_root
     # require_cmds curl systemctl
     # acquire_lock                       # chặn chạy trùng khi dùng timer

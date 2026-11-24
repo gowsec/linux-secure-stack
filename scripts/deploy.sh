@@ -54,6 +54,13 @@ OPT_SKIP_TEST=0
 VERIFY_TIMEOUT=15
 POSITIONAL_ARGS=()
 
+# Phát hiện thư mục gốc của repository (mặc định kiểm tra thư mục cha hoặc /opt/linux-secure-stack)
+_detected_repo="$(cd "${SCRIPT_DIR}/.." && pwd)"
+if [[ ! -d "${_detected_repo}/app" && -d "/opt/linux-secure-stack/app" ]]; then
+    _detected_repo="/opt/linux-secure-stack"
+fi
+readonly REPO_ROOT="${_detected_repo}"
+
 # Thư mục snapshot dành riêng cho deploy (tránh nhầm với BACKUP_DIR của backup.sh)
 readonly SNAPSHOT_BASE_DIR="/var/backups/ops-toolkit/deploy_snapshots"
 _SNAPSHOT_DIR=""
