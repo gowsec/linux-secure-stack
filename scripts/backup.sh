@@ -124,7 +124,7 @@ parse_args() {
 # KIỂM TRA ĐIỀU KIỆN
 # -----------------------------------------------------------------------------
 validate() {
-    load_config ${CONFIG_FILE} || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
+    load_config "${CONFIG_FILE}" || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
 
     if [[ -n "${OPT_BACKUP_DIR}" ]]; then
         BACKUP_DIR="${OPT_BACKUP_DIR}"

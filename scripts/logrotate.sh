@@ -132,7 +132,7 @@ parse_args() {
 # KIỂM TRA ĐIỀU KIỆN TRƯỚC KHI CHẠY
 # -----------------------------------------------------------------------------
 validate() {
-    load_config || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
+    load_config "${CONFIG_FILE}" || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
 
     if (( OPT_COMPRESS == 1 )); then
         require_cmds gzip
@@ -227,7 +227,10 @@ prune_old() {
 
     mapfile -t old_files < <(
         find "${dir}" -maxdepth 1 -type f \
-            \( -name "${stem}.[0-9]*_[0-9]*.log" -o -name "${stem}.[0-9]*_[0-9]*.log.gz" \) \
+            \( -name "${stem}.[0-9]*_[0-9]*.log" \
+            -o -name "${stem}.[0-9]*_[0-9]*.log.gz" \
+            -o -name "${stem}.[0-9]*_[0-9]*_*.log" \
+            -o -name "${stem}.[0-9]*_[0-9]*_*.log.gz" \) \
             -printf '%T@ %p\n' 2>/dev/null \
             | LC_ALL=C sort -rn \
             | tail -n "+$(( keep + 1 ))" \
@@ -265,7 +268,9 @@ run() {
         done < <(
             find "${OPT_LOG_DIR}" -maxdepth 1 -type f -name "*.log" \
                 ! -name "*.[0-9]*_[0-9]*.log" \
+                ! -name "*.[0-9]*_[0-9]*_*.log" \
                 ! -name "*.[0-9]*_[0-9]*.log.gz" \
+                ! -name "*.[0-9]*_[0-9]*_*.log.gz" \
                 2>/dev/null | LC_ALL=C sort
         )
     fi

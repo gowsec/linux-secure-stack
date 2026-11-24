@@ -120,7 +120,7 @@ parse_args() {
 # KIỂM TRA ĐIỀU KIỆN TRƯỚC KHI CHẠY
 # -----------------------------------------------------------------------------
 validate() {
-    load_config || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
+    load_config "${CONFIG_FILE}" || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
     require_cmds awk df ss systemctl
     acquire_lock "healthcheck"
 }

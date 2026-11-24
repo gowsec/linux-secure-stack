@@ -49,7 +49,7 @@ _menu_row_center() {   # VĂN_BẢN MÀU
     local len="${#text}"
     local left=$(( (MENU_WIDTH - len) / 2 ))
     local right=$(( MENU_WIDTH - len - left ))
-    printf '%s║%s%*s%s%s%s%*s%s%s║%s\n' \
+    printf '%s║%s%*s%s%s%s%*s%s║%s\n' \
         "${C_BOLD}${C_BLUE}" "${C_RESET}" \
         "${left}" "" "${color}" "${text}" "${C_RESET}" "${right}" "" \
         "${C_BOLD}${C_BLUE}" "${C_RESET}"
@@ -139,8 +139,8 @@ menu_health_check() {
         run_tool healthcheck.sh || rc=$?
     else
         log_warn "healthcheck.sh chưa có: dùng bộ kiểm tra tích hợp trong lib.sh."
-        if load_config; then
-            health_run || rc=$?
+        if load_config "${CONFIG_FILE}"; then
+            health_run "" || rc=$?
         else
             log_error "Invalid configuration: ${CONFIG_FILE}"
             rc="${EX_PRECOND}"
@@ -150,18 +150,28 @@ menu_health_check() {
     return "${rc}"
 }
 
-# Giao diện logrotate.sh dự kiến:  logrotate.sh [--dry-run] -k SỐ_THẾ_HỆ FILE
+# Giao diện logrotate.sh: xoay log chỉ định hoặc toàn bộ /var/log/ops-toolkit
 menu_logrotate() {
     local target="" keep="" rc=0
     log_section "Rotate & Compress Logs"
-    if ! ask_input "Log file to rotate" target "${LOG_FILE:-${LOG_DIR}/menu.log}"; then pause; return 1; fi
+    if ! ask_input "Log file or directory to rotate" target "${LOG_DIR}"; then pause; return 1; fi
     if ! ask_input "Generations to keep" keep "7"; then pause; return 1; fi
     if [[ ! "${keep}" =~ ^[0-9]+$ ]] || (( keep < 1 )); then
         log_error "Invalid number of generations: '${keep}'"
         pause
         return "${EX_USAGE}"
     fi
-    run_tool logrotate.sh -k "${keep}" "${target}" || rc=$?
+    if [[ -d "${target}" ]]; then
+        run_tool logrotate.sh -k "${keep}" -d "${target}" || rc=$?
+    elif [[ -f "${target}" ]]; then
+        run_tool logrotate.sh -k "${keep}" "${target}" || rc=$?
+    elif [[ -z "${target}" || "${target}" == "${LOG_DIR}" ]]; then
+        run_tool logrotate.sh -k "${keep}" || rc=$?
+    else
+        log_error "Target path not found: ${target}"
+        pause
+        return "${EX_PRECOND}"
+    fi
     pause
     return "${rc}"
 }
@@ -170,7 +180,7 @@ menu_service_status() {
     local item
     local -a items
     log_section "Service & Port Status"
-    load_config || log_warn "Configuration problem: using what could be loaded."
+    load_config "${CONFIG_FILE}" || log_warn "Configuration problem: using what could be loaded."
     {
         local IFS=' '
         read -r -a items <<< "${CHECK_SERVICES}"

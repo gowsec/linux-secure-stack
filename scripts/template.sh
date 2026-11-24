@@ -93,9 +93,8 @@ parse_args() {
     fi
     set -- "${EXPANDED_ARGS[@]}"
 
-    local opt
-    OPTIND=1
     while getopts ":hVvqnfo:c:" opt; do
+        # shellcheck disable=SC2034  # Boilerplate defaults: used in derived scripts
         case "${opt}" in
             h) usage; LIB_QUIET_EXIT=1; exit "${EX_OK}" ;;
             V) echo "${SCRIPT_NAME} v${SCRIPT_VERSION} (lib ${LIB_VERSION})"; LIB_QUIET_EXIT=1; exit "${EX_OK}" ;;
@@ -110,6 +109,7 @@ parse_args() {
         esac
     done
     shift $(( OPTIND - 1 ))
+    # shellcheck disable=SC2034  # Boilerplate placeholder: used in derived scripts
     POSITIONAL_ARGS=("$@")
 }
 
@@ -117,7 +117,7 @@ parse_args() {
 # KIỂM TRA ĐIỀU KIỆN TRƯỚC KHI LÀM VIỆC  [EDIT]
 # -----------------------------------------------------------------------------
 validate() {
-    load_config || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
+    load_config "${CONFIG_FILE}" || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
     # require_root
     # require_cmds curl systemctl
     # acquire_lock                       # chặn chạy trùng khi dùng timer
