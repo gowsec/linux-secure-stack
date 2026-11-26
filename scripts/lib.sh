@@ -698,6 +698,7 @@ load_config() {
     done
     # Giá trị suy ra từ các khóa khác
     if [[ -z "${CHECK_SERVICES+x}" ]]; then CHECK_SERVICES="${WEB_SERVICE} ${APP_SERVICE} ${DB_SERVICE}"; fi
+    # shellcheck disable=SC2153
     if [[ -z "${CHECK_PORTS+x}" ]];    then CHECK_PORTS="80 443 ${APP_PORT} ${DB_PORT}"; fi
     if [[ -z "${HEALTH_URL+x}" ]];     then HEALTH_URL="http://127.0.0.1:${APP_PORT}/health"; fi
 
