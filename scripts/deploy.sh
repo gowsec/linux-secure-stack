@@ -160,7 +160,7 @@ validate() {
     load_config "${CONFIG_FILE}" || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
     require_root
     require_cmds systemctl curl cp mkdir rm chmod chown
-    acquire_lock "deploy"
+    acquire_lock "labapp-data"
 
     # Giá trị mặc định theo contract.md
     APP_DIR="${APP_DIR:-/opt/labapp}"
@@ -226,7 +226,7 @@ step_snapshot() {
 
     # 2. Snapshot Webroot
     if [[ -d "${WEB_ROOT}" ]]; then
-        cp -a "${WEB_ROOT}/." "${snap_dir}/webroot/" 2>/dev/null || true
+        cp -a "${WEB_ROOT}/." "${snap_dir}/webroot/"
         log_debug "Snapshot webroot saved."
     fi
 
@@ -309,9 +309,10 @@ step_install() {
     if [[ -d "${SRC_DIR}/configs/nginx" ]]; then
         mkdir -p "${NGINX_SITES_DIR}" "${NGINX_ENABLED_DIR}"
         log_info "Deploying Nginx configurations -> ${NGINX_SITES_DIR}..."
+        local cfg bname
         for cfg in "${SRC_DIR}/configs/nginx"/*.conf; do
             if [[ -f "${cfg}" ]]; then
-                local bname; bname="$(basename "${cfg}")"
+                bname="$(basename "${cfg}")"
                 cp -a "${cfg}" "${NGINX_SITES_DIR}/${bname}"
                 chown root:root "${NGINX_SITES_DIR}/${bname}"
                 chmod 644 "${NGINX_SITES_DIR}/${bname}"
@@ -355,7 +356,7 @@ step_test() {
         local nginx_err
         if ! nginx_err="$(nginx -t 2>&1)"; then
             echo "${nginx_err}" >&2
-            die "${EX_ERR}" "Nginx configuration syntax test FAILED:\n${nginx_err}"
+            die "${EX_ERR}" "Nginx configuration syntax test FAILED:"$'\n'"${nginx_err}"
         fi
         log_ok "Nginx syntax is valid."
     fi
@@ -369,7 +370,7 @@ step_test() {
         local py_err
         if ! py_err="$("${py_bin}" -c 'import ast, sys; [ast.parse(open(f, "rb").read(), filename=f) for f in sys.argv[1:]]' "${APP_DIR}"/*.py 2>&1)"; then
             echo "${py_err}" >&2
-            die "${EX_ERR}" "Python syntax verification FAILED on deployed code:\n${py_err}"
+            die "${EX_ERR}" "Python syntax verification FAILED on deployed code:"$'\n'"${py_err}"
         fi
         log_ok "Python application syntax verified."
     fi
@@ -496,9 +497,10 @@ do_rollback() {
             if [[ -d "${APP_DIR}/venv/bin" ]]; then chmod -R 755 "${APP_DIR}/venv/bin" 2>/dev/null || true; fi
         fi
 
-        # 2. Phục hồi Webroot
-        if [[ -d "${_SNAPSHOT_DIR}/webroot" && -d "${WEB_ROOT}" ]]; then
-            cp -a "${_SNAPSHOT_DIR}/webroot/." "${WEB_ROOT}/" || true
+        # 2. Phục hồi Webroot (xóa sạch file mới phát sinh rồi chép lại snapshot)
+        if [[ -d "${_SNAPSHOT_DIR}/webroot" ]]; then
+            restore_dir_exact "${_SNAPSHOT_DIR}/webroot" "${WEB_ROOT}" || \
+                log_error "Could not fully restore webroot."
             if id "${WEB_USER}" &>/dev/null; then chown -R "${WEB_USER}:${WEB_GROUP}" "${WEB_ROOT}" || true; fi
         fi
 
@@ -508,9 +510,11 @@ do_rollback() {
         restore_dir_exact "${_SNAPSHOT_DIR}/nginx/sites-enabled" "${NGINX_ENABLED_DIR}" || \
             log_error "Could not fully restore Nginx sites-enabled."   
 
-        # 4. Phục hồi Systemd
+        # 4. Phục hồi Systemd (xóa unit mới nếu trước deploy chưa từng tồn tại)
         if [[ -f "${_SNAPSHOT_DIR}/systemd/${APP_SERVICE}.service" ]]; then
             cp -a "${_SNAPSHOT_DIR}/systemd/${APP_SERVICE}.service" "${SYSTEMD_SYSTEM_DIR}/" || true
+        else
+            rm -f -- "${SYSTEMD_SYSTEM_DIR}/${APP_SERVICE}.service" 2>/dev/null || true
         fi
 
         # 5. Reload lại hệ thống về bản cũ
@@ -580,10 +584,11 @@ run() {
     fi
 
     if (( OPT_FORCE == 0 && OPT_DRY_RUN == 0 )); then
+        if ! _is_interactive; then
+            die "${EX_PRECOND}" "Non-interactive mode requires --force (-f) to deploy."
+        fi
         if ! ask_yes_no "Proceed with deployment from '${SRC_DIR}'?" n; then
-            log_info "Deployment cancelled by user."
-            LIB_QUIET_EXIT=1
-            exit "${EX_OK}"
+            die "${EX_PRECOND}" "Deployment cancelled by user."
         fi
     fi
 
