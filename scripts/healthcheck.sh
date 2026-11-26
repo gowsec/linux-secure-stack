@@ -164,7 +164,7 @@ main() {
 
     parse_args "$@"
     validate
-    run
+    run || exit $?
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
