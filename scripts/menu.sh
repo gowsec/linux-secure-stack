@@ -128,7 +128,13 @@ _menu_tool() {   # TIÊU_ĐỀ TOOL [ARGS...]
 # (Lưu ý: handler được gọi trong ngữ cảnh `||` nên `set -e` KHÔNG có hiệu lực bên
 #  trong chúng; vì vậy mọi lệnh có thể lỗi đều được kiểm tra rõ ràng bằng if/||.)
 # -----------------------------------------------------------------------------
-menu_deploy()  { _menu_tool "Deploy Application & Config" deploy.sh; }
+menu_deploy() {
+    if (( MENU_NONINTERACTIVE )); then
+        _menu_tool "Deploy Application & Config" deploy.sh --force
+    else
+        _menu_tool "Deploy Application & Config" deploy.sh
+    fi
+}
 menu_backup()  { _menu_tool "Backup System (DB + Web)" backup.sh; }
 menu_restore() { _menu_tool "Restore System from Backup" restore.sh; }
 
@@ -152,7 +158,8 @@ menu_health_check() {
 
 # Giao diện logrotate.sh: xoay log chỉ định hoặc toàn bộ /var/log/ops-toolkit
 menu_logrotate() {
-    local target="" keep="" rc=0
+    local target="" keep="" post_cmd="" rc=0
+    local -a extra_args=()
     log_section "Rotate & Compress Logs"
     if ! ask_input "Log file or directory to rotate" target "${LOG_DIR}"; then pause; return 1; fi
     if ! ask_input "Generations to keep" keep "7"; then pause; return 1; fi
@@ -161,12 +168,19 @@ menu_logrotate() {
         pause
         return "${EX_USAGE}"
     fi
+    if ask_yes_no "Use --copytruncate (recommended for active daemon logs like Nginx/auditd)?" n; then
+        extra_args+=(--copytruncate)
+    else
+        ask_input "Optional postrotate command (leave empty for none)" post_cmd "" || true
+        if [[ -n "${post_cmd}" ]]; then
+            extra_args+=(--postrotate "${post_cmd}")
+        fi
+    fi
+    target="${target:-${LOG_DIR}}"
     if [[ -d "${target}" ]]; then
-        run_tool logrotate.sh -k "${keep}" -d "${target}" || rc=$?
+        run_tool logrotate.sh -k "${keep}" "${extra_args[@]}" -d "${target}" || rc=$?
     elif [[ -f "${target}" ]]; then
-        run_tool logrotate.sh -k "${keep}" "${target}" || rc=$?
-    elif [[ -z "${target}" || "${target}" == "${LOG_DIR}" ]]; then
-        run_tool logrotate.sh -k "${keep}" || rc=$?
+        run_tool logrotate.sh -k "${keep}" "${extra_args[@]}" "${target}" || rc=$?
     else
         log_error "Target path not found: ${target}"
         pause
@@ -222,7 +236,7 @@ menu_tailscale_status() {
 menu_system_update() {
     local rc=0
     log_section "System Package Update"
-    if ! ask_yes_no "Run a full package update/upgrade?"; then
+    if ! ask_yes_no "Run a full package update/upgrade?" n; then
         log_warn "Skipped."
         pause
         return 0
