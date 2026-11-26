@@ -177,6 +177,9 @@ validate() {
     WEB_USER="${WEB_USER:-www-data}"
     WEB_GROUP="${WEB_GROUP:-www-data}"
 
+    APP_HOST="${APP_HOST:-app.lab.local}"
+    HTTPS_PORT="${HTTPS_PORT:-443}"
+
     # Xác định thư mục nguồn (SRC_DIR)
     local raw_src="${OPT_SRC:-${REPO_ROOT}}"
     if [[ ! -d "${raw_src}" ]]; then
@@ -203,8 +206,6 @@ step_snapshot() {
 
     if (( OPT_DRY_RUN )); then
         log_warn "DRY-RUN: would create snapshot at ${snap_dir}"
-        _SNAPSHOT_DIR="${snap_dir}"
-        _NEED_ROLLBACK=1
         return 0
     fi
 
@@ -230,18 +231,12 @@ step_snapshot() {
     fi
 
     # 3. Snapshot Nginx configs & symlinks
+    # 3. Snapshot Nginx configs & symlinks
     if [[ -d "${NGINX_SITES_DIR}" ]]; then
-        for f in "${NGINX_SITES_DIR}"/*; do
-            if [[ -f "${f}" ]]; then cp -a "${f}" "${snap_dir}/nginx/sites-available/"; fi
-        done
+        cp -a "${NGINX_SITES_DIR}/." "${snap_dir}/nginx/sites-available/"
     fi
     if [[ -d "${NGINX_ENABLED_DIR}" ]]; then
-        for f in "${NGINX_ENABLED_DIR}"/*; do
-            if [[ -L "${f}" ]]; then
-                # Lưu target của symlink
-                readlink -f "${f}" > "${snap_dir}/nginx/sites-enabled/$(basename "${f}").target" 2>/dev/null || true
-            fi
-        done
+        cp -a "${NGINX_ENABLED_DIR}/." "${snap_dir}/nginx/sites-enabled/"
     fi
 
     # 4. Snapshot Systemd Unit
@@ -432,31 +427,29 @@ step_verify() {
         return 1
     fi
 
-    # 2. Polling HTTP Health endpoint (kiểm tra cả qua Nginx và trực tiếp)
-    local health_passed=0 http_code="000"
-    log_info "Probing health endpoint (via Nginx HTTPS and direct)..."
+    # 2. Polling HTTP Health endpoint (bắt buộc CẢ Nginx HTTPS và direct đều trả về 200)
+    local nginx_code="000" direct_code="000" nginx_ok=0 direct_ok=0
+    log_info "Probing health endpoint (both Nginx HTTPS and direct)..."
 
     for (( i=1; i<=VERIFY_TIMEOUT; i++ )); do
-        # Thử qua Nginx HTTPS với Host header app.lab.local (chấp nhận self-signed cert -k)
-        http_code="$(curl -s -k -o /dev/null -w "%{http_code}" --max-time 3 \
-            -H "Host: app.lab.local" https://127.0.0.1/health 2>/dev/null || true)"
+        nginx_code="$(curl -sS -k -o /dev/null -w "%{http_code}" --max-time 2 \
+            --resolve "${APP_HOST}:${HTTPS_PORT}:127.0.0.1" \
+            "https://${APP_HOST}:${HTTPS_PORT}/health" 2>/dev/null || true)"
+        direct_code="$(curl -sS -o /dev/null -w "%{http_code}" --max-time 2 \
+            "${HEALTH_URL}" 2>/dev/null || true)"
 
-        if [[ "${http_code}" != "200" ]]; then
-            # Thử qua endpoint cục bộ trực tiếp (default 127.0.0.1:8000/health)
-            http_code="$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 \
-                "${HEALTH_URL}" 2>/dev/null || true)"
-        fi
+        if [[ "${nginx_code}" == "200" ]]; then nginx_ok=1; else nginx_ok=0; fi
+        if [[ "${direct_code}" == "200" ]]; then direct_ok=1; else direct_ok=0; fi
 
-        if [[ "${http_code}" == "200" ]]; then
-            health_passed=1
-            log_ok "Health check passed (HTTP 200) on attempt ${i}."
+        if (( nginx_ok == 1 && direct_ok == 1 )); then
+            log_ok "Health check passed (Nginx=${nginx_code}, direct=${direct_code}) on attempt ${i}."
             break
         fi
         sleep 1
     done
 
-    if (( health_passed == 0 )); then
-        log_error "Health endpoint verification FAILED after ${VERIFY_TIMEOUT}s (last HTTP status: ${http_code:-000})."
+    if (( nginx_ok == 0 || direct_ok == 0 )); then
+        log_error "Health endpoint verification FAILED after ${VERIFY_TIMEOUT}s (Nginx=${nginx_code}, direct=${direct_code})."
         return 1
     fi
 
@@ -469,6 +462,17 @@ step_verify() {
 # -----------------------------------------------------------------------------
 # ROLLBACK TỰ ĐỘNG KHI CÓ LỖI (GỌI TỪ EXIT HOOK CỦA LIB.SH)
 # -----------------------------------------------------------------------------
+restore_dir_exact() {
+    local backup_dir="$1" target_dir="$2"
+    if [[ ! -d "${backup_dir}" ]]; then
+        log_error "Rollback snapshot directory missing: ${backup_dir}"
+        return 1
+    fi
+    mkdir -p "${target_dir}"
+    find "${target_dir}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    cp -a "${backup_dir}/." "${target_dir}/"
+}
+
 do_rollback() {
     log_error "DEPLOY FAILED OR INTERRUPTED! Starting automatic rollback..."
 
@@ -498,19 +502,11 @@ do_rollback() {
             if id "${WEB_USER}" &>/dev/null; then chown -R "${WEB_USER}:${WEB_GROUP}" "${WEB_ROOT}" || true; fi
         fi
 
-        # 3. Phục hồi Nginx
-        if [[ -d "${_SNAPSHOT_DIR}/nginx/sites-available" ]]; then
-            cp -a "${_SNAPSHOT_DIR}/nginx/sites-available/." "${NGINX_SITES_DIR}/" || true
-        fi
-        if [[ -d "${_SNAPSHOT_DIR}/nginx/sites-enabled" ]]; then
-            for tgt_file in "${_SNAPSHOT_DIR}/nginx/sites-enabled"/*.target; do
-                if [[ -f "${tgt_file}" ]]; then
-                    local site_name; site_name="$(basename "${tgt_file}" .target)"
-                    local real_target; real_target="$(cat "${tgt_file}")"
-                    ln -sf "${real_target}" "${NGINX_ENABLED_DIR}/${site_name}" || true
-                fi
-            done
-        fi
+        # 3. Phục hồi Nginx (xóa sạch file/symlink hỏng mới thêm rồi nạp lại snapshot)
+        restore_dir_exact "${_SNAPSHOT_DIR}/nginx/sites-available" "${NGINX_SITES_DIR}" || \
+            log_error "Could not fully restore Nginx sites-available."
+        restore_dir_exact "${_SNAPSHOT_DIR}/nginx/sites-enabled" "${NGINX_ENABLED_DIR}" || \
+            log_error "Could not fully restore Nginx sites-enabled."   
 
         # 4. Phục hồi Systemd
         if [[ -f "${_SNAPSHOT_DIR}/systemd/${APP_SERVICE}.service" ]]; then
@@ -600,7 +596,11 @@ run() {
         die "${EX_ERR}" "Deployment verification failed! Triggering automatic rollback."
     fi
 
-    prune_deploy_snapshots
+    if (( OPT_DRY_RUN == 0 )); then
+        prune_deploy_snapshots
+    else
+        log_info "DRY-RUN: skipping snapshot retention cleanup; no snapshots were changed."
+    fi
     log_section "Deploy completed successfully for ${APP_SERVICE} ✓"
 }
 
