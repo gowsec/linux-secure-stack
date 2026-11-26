@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Log Rotation for Linux Secure Stack
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=5m
+Persistent=true
+Unit=lab-logrotate.service
+
+[Install]
+WantedBy=timers.target
