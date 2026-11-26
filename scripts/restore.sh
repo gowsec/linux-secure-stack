@@ -157,9 +157,10 @@ validate() {
     : "${HEALTH_URL_HOST:=}"
     : "${REMOTE_HOST:=}" "${REMOTE_USER:=backupuser}"
     : "${REMOTE_DIR:=/srv/backup/lab-web01}" "${SSH_KEY:=/root/.ssh/backup_ed25519}"
-
+    : "${ENV_FILE:=/etc/labapp/labapp.env}"
+    
     require_root
-    require_cmds psql tar find awk du sha256sum systemctl sudo curl
+    require_cmds psql pg_restore tar find awk du sha256sum systemctl sudo curl
 
     if (( OPT_FROM_REMOTE )); then
         require_cmds rsync ssh
@@ -221,7 +222,13 @@ fetch_from_vm2() {
     if (( ! OPT_DRY_RUN )); then
         ensure_dir "${BACKUP_DIR}" "700" "root:root"
     fi
-    run_mut rsync -az --include='labapp_*.tar.gz' --exclude='*' -e "${ssh_cmd}" "${src}" "${dst}"
+    run_mut rsync -a --include='labapp_*.tar.gz' --exclude='*' -e "${ssh_cmd}" "${src}" "${dst}"
+    if (( ! OPT_DRY_RUN )); then
+        mkdir -p -- "${BACKUP_DIR%/}/.checksums"
+        chmod 700 -- "${BACKUP_DIR%/}/.checksums"
+    fi
+    run_mut rsync -a -e "${ssh_cmd}" \
+        "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR%/}/.checksums/" "${BACKUP_DIR%/}/.checksums/"
     log_ok "Kéo bản sao lưu từ VM2 thành công."
 }
 
@@ -250,80 +257,80 @@ verify_dump_checksum() {
     local work_dir="$1"
     local info_file="${work_dir}/backup_info.txt"
     local expected_sha="" actual_sha=""
-    local local_sha_file="${BACKUP_DIR%/}/.checksums/$(basename "${TARGET_ARCHIVE}").sha256"
+    local archive_base="" local_sha_file="" expected_pkg_sha="" actual_pkg_sha=""
 
-    # 1. Đối chiếu SHA256 của chính file .tar.gz với bản lưu độc lập trên VM1 (không rsync sang VM2)
-    if [[ -f "${local_sha_file}" ]]; then
-        local expected_pkg_sha actual_pkg_sha
-        expected_pkg_sha="$(awk '{print $1; exit}' "${local_sha_file}")"
-        actual_pkg_sha="$(sha256sum "${TARGET_ARCHIVE}" | awk '{print $1}')"
-        if [[ "${actual_pkg_sha}" != "${expected_pkg_sha}" ]]; then
-            die "${EX_PRECOND}" "Gói sao lưu không khớp SHA256 lưu độc lập trên VM1 (nghi ngờ bị chỉnh sửa)!"
-        fi
-        log_ok "Kiểm chứng SHA256 gói sao lưu trên VM1 khớp 100%."
-    elif (( OPT_FROM_REMOTE )); then
-        log_warn "Không tìm thấy checksum cục bộ trên VM1 cho bản kéo từ VM2; hãy lưu ý rủi ro toàn vẹn trong báo cáo."
+    archive_base="$(basename "${TARGET_ARCHIVE}")"
+    local_sha_file="${BACKUP_DIR%/}/.checksums/${archive_base}.sha256"
+
+    if [[ ! -f "${local_sha_file}" ]]; then
+        die "${EX_PRECOND}" "Thiếu file checksum độc lập '${local_sha_file}'; từ chối nạp gói không rõ nguồn gốc."
     fi
-
-    # 2. Chặn meta-lệnh thực thi lệnh hệ thống (\!) trong file SQL trước khi chạy bằng quyền postgres
-    if grep -Eq '^[[:space:]]*\\!' "${work_dir}/labdb.sql"; then
-        die "${EX_PRECOND}" "Phát hiện meta-lệnh nguy hiểm (\\!) trong labdb.sql! Hủy khôi phục."
+    expected_pkg_sha="$(awk '{print $1; exit}' "${local_sha_file}")"
+    actual_pkg_sha="$(sha256sum "${TARGET_ARCHIVE}" | awk '{print $1}')"
+    if [[ "${actual_pkg_sha}" != "${expected_pkg_sha}" ]]; then
+        die "${EX_PRECOND}" "Gói sao lưu không khớp SHA256 (nghi ngờ bị hỏng hoặc chỉnh sửa)!"
     fi
+    log_ok "Kiểm chứng SHA256 gói sao lưu khớp 100%."
 
-    if [[ ! -f "${info_file}" ]]; then
-        log_debug "Không có backup_info.txt, bỏ qua bước đối chiếu SHA256 nội bộ."
-        return 0
-    fi
-
+    [[ -f "${info_file}" ]] || die "${EX_PRECOND}" "Thiếu backup_info.txt trong gói sao lưu."
     expected_sha="$(awk -F'=' '$1=="DB_DUMP_SHA256"{print $2; exit}' "${info_file}")"
     EXPECTED_NOTES_ROWS="$(awk -F'=' '$1=="NOTES_ROWS"{print $2; exit}' "${info_file}")"
 
-    if [[ -z "${expected_sha}" ]]; then
-        log_debug "Bản sao lưu chưa có trường DB_DUMP_SHA256, bỏ qua đối chiếu."
-        return 0
-    fi
-
-    actual_sha="$(sha256sum "${work_dir}/labdb.sql" | awk '{print $1}')"
+    [[ -n "${expected_sha}" ]] || die "${EX_PRECOND}" "Thiếu DB_DUMP_SHA256 trong backup_info.txt."
+    actual_sha="$(sha256sum "${work_dir}/labdb.dump" | awk '{print $1}')"
     if [[ "${actual_sha}" != "${expected_sha}" ]]; then
-        die "${EX_PRECOND}" "Checksum SHA256 không khớp! File dump có thể bị hỏng (mong đợi: ${expected_sha}, thực tế: ${actual_sha})."
+        die "${EX_PRECOND}" "Checksum SHA256 của labdb.dump không khớp!"
     fi
-    log_ok "Kiểm chứng toàn vẹn SHA256 cho labdb.sql khớp 100%."
+    log_ok "Kiểm chứng toàn vẹn SHA256 cho labdb.dump khớp 100%."
 }
 
-# Nạp lại labdb.sql vào PostgreSQL và cấp lại quyền đặc quyền tối thiểu cho role labapp.
-# Params: $1 (string) - Đường dẫn tới file labdb.sql đã giải nén.
+_read_db_password() {
+    [[ -r "${ENV_FILE}" ]] || return 1
+    local pass="" db_url=""
+    pass="$(awk -F'=' '/^[[:space:]]*DB_PASSWORD=/{sub(/^[^=]*=/,""); gsub(/^["'\'']|["'\'']$/,""); print; exit}' "${ENV_FILE}")"
+    if [[ -z "${pass}" ]]; then
+        db_url="$(awk -F'=' '/^[[:space:]]*DATABASE_URL=/{sub(/^[^=]*=/,""); gsub(/^["'\'']|["'\'']$/,""); print; exit}' "${ENV_FILE}")"
+        if [[ "${db_url}" =~ ^postgres(ql)?://[^:]+:([^@]+)@ ]]; then
+            pass="${BASH_REMATCH[2]}"
+        fi
+    fi
+    printf '%s' "${pass}"
+}
+
 restore_database() {
     local dump_file="$1"
+    local grants_file="${SCRIPT_DIR}/../configs/db/grants.sql"
+    local role_exists="" db_exists="" db_pass=""
 
-    # 1. Đảm bảo role và database tồn tại (xử lý tình huống labdb hoặc role đã bị DROP)
-    log_step "Kiểm tra sự tồn tại của role '${DB_USER}' và CSDL '${DB_NAME}'..."
-    local role_exists db_exists
+    [[ "${DB_USER}" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || die "${EX_PRECOND}" "Tên DB_USER không hợp lệ: '${DB_USER}'"
+    [[ "${DB_NAME}" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || die "${EX_PRECOND}" "Tên DB_NAME không hợp lệ: '${DB_NAME}'"
+
     role_exists="$(cd /tmp && sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = '${DB_USER}';")"
     if [[ "${role_exists}" != "1" ]]; then
-        log_warn "Role '${DB_USER}' chưa tồn tại, đang tạo lại..."
-        (cd /tmp && sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE ROLE \"${DB_USER}\" LOGIN;") >/dev/null
+        log_warn "Role '${DB_USER}' đã bị DROP, đang tạo lại kèm mật khẩu từ ${ENV_FILE}..."
+        db_pass="$(_read_db_password)" || true
+        [[ -n "${db_pass}" ]] || die "${EX_PRECOND}" "Không đọc được mật khẩu DB từ ${ENV_FILE} để tái tạo role '${DB_USER}'."
+        printf 'CREATE ROLE "%s" LOGIN PASSWORD '\''%s'\'';\n' "${DB_USER}" "${db_pass//\'/\'\'}" \
+            | (cd /tmp && sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres) >/dev/null
     fi
 
     db_exists="$(cd /tmp && sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '${DB_NAME}';")"
     if [[ "${db_exists}" != "1" ]]; then
-        log_warn "CSDL '${DB_NAME}' đã bị DROP hoặc chưa tồn tại, đang tạo lại..."
-        (cd /tmp && sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres -c "CREATE DATABASE \"${DB_NAME}\";") >/dev/null
+        log_warn "CSDL '${DB_NAME}' đã bị DROP, đang tạo lại..."
+        printf 'CREATE DATABASE "%s";\n' "${DB_NAME}" \
+            | (cd /tmp && sudo -u postgres psql -v ON_ERROR_STOP=1 -d postgres) >/dev/null
     fi
 
-    # 2. Nạp dữ liệu VÀ cấp lại quyền đặc quyền tối thiểu trong CÙNG MỘT GIAO DỊCH (-1)
-    log_step "Đang nạp lại CSDL '${DB_NAME}' và cấp quyền cho '${DB_USER}' trong một giao dịch..."
-    {
-        cat "${dump_file}"
-        cat <<EOF
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-GRANT CONNECT ON DATABASE "${DB_NAME}" TO "${DB_USER}";
-GRANT USAGE ON SCHEMA public TO "${DB_USER}";
-GRANT SELECT, INSERT ON TABLE notes TO "${DB_USER}";
-GRANT USAGE, SELECT ON SEQUENCE notes_id_seq TO "${DB_USER}";
-EOF
-    } | (cd /tmp && sudo -u postgres psql -1 -v ON_ERROR_STOP=1 -d "${DB_NAME}") >/dev/null
+    log_step "Đang nạp lại CSDL '${DB_NAME}' bằng pg_restore trong một giao dịch (-1)..."
+    (cd /tmp && sudo -u postgres pg_restore --clean --if-exists --no-owner --no-privileges -1 --exit-on-error \
+        -d "${DB_NAME}" "${dump_file}") >/dev/null
 
-    log_ok "Nạp lại CSDL '${DB_NAME}' và khôi phục quyền cho role '${DB_USER}' thành công (atomic transaction)."
+    log_step "Đang áp dụng phân quyền từ configs/db/grants.sql..."
+    [[ -r "${grants_file}" ]] || die "${EX_PRECOND}" "Không tìm thấy file phân quyền: ${grants_file}"
+    (cd /tmp && sudo -u postgres psql -1 -v ON_ERROR_STOP=1 \
+        -v db_name="${DB_NAME}" -v db_user="${DB_USER}" -d "${DB_NAME}" -f "${grants_file}") >/dev/null
+
+    log_ok "Nạp lại CSDL '${DB_NAME}' và cấp quyền hoàn tất."
 }
 
 # Khôi phục nội dung web tĩnh (/var/www/status) và mã nguồn app (/opt/labapp),
@@ -405,36 +412,34 @@ run() {
     log_step "Đang giải nén $(basename "${TARGET_ARCHIVE}")..."
     tar -xzf "${TARGET_ARCHIVE}" -C "${work_dir}"
 
-    if [[ ! -s "${work_dir}/labdb.sql" ]]; then
-        die "${EX_PRECOND}" "Bản sao lưu không hợp lệ: thiếu hoặc rỗng file labdb.sql!"
+    if [[ ! -s "${work_dir}/labdb.dump" ]]; then
+        die "${EX_PRECOND}" "Bản sao lưu không hợp lệ: thiếu hoặc rỗng file labdb.dump!"
     fi
     verify_dump_checksum "${work_dir}"
 
-    # Tạm dừng ứng dụng labapp để tránh khóa kết nối khi DROP/CREATE bảng
     if service_is_active "${APP_SERVICE}"; then
         log_step "Tạm dừng dịch vụ ${APP_SERVICE} để khôi phục an toàn..."
         systemctl stop "${APP_SERVICE}"
         _APP_STOPPED=1
     fi
 
-    restore_database "${work_dir}/labdb.sql"
+    restore_database "${work_dir}/labdb.dump"
     restore_web_content "${work_dir}"
 
-    # Khởi động lại ứng dụng nếu trước đó đang chạy
+    # Đếm số bản ghi TRƯỚC khi bật lại app để tránh app ghi xen vào làm lệch số liệu
+    local row_count=""
+    row_count="$(cd /tmp && sudo -u postgres psql -t -A -d "${DB_NAME}" -c "SELECT COUNT(*) FROM notes;")"
+    row_count="${row_count//[[:space:]]/}"
+    if [[ -n "${EXPECTED_NOTES_ROWS}" ]] && [[ "${row_count}" != "${EXPECTED_NOTES_ROWS}" ]]; then
+        die "${EX_ERR}" "Sai lệch dữ liệu sau khôi phục! Bảng 'notes' có ${row_count} dòng (backup ghi nhận ${EXPECTED_NOTES_ROWS} dòng)."
+    fi
+    log_ok "Đối chiếu toàn vẹn dữ liệu khớp 100% (${row_count} bản ghi trong bảng 'notes')."
+
     if (( _APP_STOPPED )); then
         log_step "Khởi động lại dịch vụ ${APP_SERVICE}..."
         systemctl start "${APP_SERVICE}"
         _APP_STOPPED=0
     fi
-
-    # Xác minh sau khôi phục: đối chiếu số bản ghi bảng notes với NOTES_ROWS lúc backup
-    local row_count=""
-    row_count="$(cd /tmp && sudo -u postgres psql -t -A -d "${DB_NAME}" -c "SELECT COUNT(*) FROM notes;")"
-    row_count="${row_count//[[:space:]]/}"
-    if [[ -n "${EXPECTED_NOTES_ROWS}" ]] && [[ "${row_count}" != "${EXPECTED_NOTES_ROWS}" ]]; then
-        die "${EX_ERR}" "Sai lệch dữ liệu sau khôi phục! Bảng 'notes' có ${row_count} dòng (bản sao lưu ghi nhận ${EXPECTED_NOTES_ROWS} dòng)."
-    fi
-    log_ok "Khôi phục CSDL hoàn tất! Tổng số bản ghi trong bảng 'notes': ${row_count}${EXPECTED_NOTES_ROWS:+ (khớp backup)}."
 
     # Kiểm tra sức khỏe ứng dụng qua Nginx HTTPS và trực tiếp (retry tối đa 15 giây)
     local verify_timeout=15 i nginx_code="000" direct_code="000" health_ok=0
