@@ -163,7 +163,7 @@ validate() {
     : "${REMOTE_DIR:=/srv/backup/lab-web01}" "${SSH_KEY:=/root/.ssh/backup_ed25519}"
 
     require_root
-    require_cmds pg_dump tar find df awk du sha256sum sudo
+    require_cmds pg_dump pg_restore tar find df awk du sha256sum sudo
     if (( ! OPT_LOCAL_ONLY )); then require_cmds rsync ssh; fi
 
     # Chặn chạy trùng khi systemd timer và quản trị viên chạy cùng lúc
@@ -184,8 +184,8 @@ validate() {
         local dir_uid dir_mode
         dir_uid="$(stat -c '%u' -- "${BACKUP_DIR}")"
         dir_mode="$(stat -c '%a' -- "${BACKUP_DIR}")"
-        if (( dir_uid != 0 )) || (( (8#${dir_mode} & 8#077) != 0 )); then
-            die "${EX_PRECOND}" "Thư mục '${BACKUP_DIR}' đã tồn tại với quyền quá rộng (${dir_mode}, uid=${dir_uid}); yêu cầu quyền 700 thuộc root."
+        if (( dir_uid != 0 )) || (( (8#${dir_mode} & 8#022) != 0 )); then
+            die "${EX_PRECOND}" "Thư mục '${BACKUP_DIR}' phải thuộc root và không cho phép group/others ghi (hiện tại: ${dir_mode}, uid=${dir_uid})."
         fi
     elif (( ! OPT_DRY_RUN )); then
         ensure_dir "${BACKUP_DIR}" "700" "root:root"
@@ -197,7 +197,7 @@ validate() {
     free_mb="$(disk_free_mb "${BACKUP_DIR}")"
     log_info "Kiểm tra ổ đĩa (${BACKUP_DIR}): đã dùng ${used_pct}% (ngưỡng <${DISK_THRESHOLD}%), trống ${free_mb}MB (tối thiểu ${MIN_FREE_MB}MB)."
 
-    if (( used_pct >= DISK_THRESHOLD )) || (( free_mb < MIN_FREE_MB )); then
+    if (( free_mb < MIN_FREE_MB )) || (( DISK_THRESHOLD > 0 && DISK_THRESHOLD < 100 && used_pct >= DISK_THRESHOLD )); then
         local disk_msg="Không đủ dung lượng đĩa tại ${BACKUP_DIR}: đã dùng ${used_pct}% (ngưỡng ${DISK_THRESHOLD}%), trống ${free_mb}MB (tối thiểu ${MIN_FREE_MB}MB)."
         notify_failure "Backup aborted - Low disk space" "${disk_msg}"
         die "${EX_PRECOND}" "${disk_msg}"
@@ -212,15 +212,15 @@ validate() {
 # Params: $1 (string) - Thư mục staging tạm.
 dump_database() {
     local work_dir="$1"
-    local dump_file="${work_dir}/labdb.sql"
+    local dump_file="${work_dir}/labdb.dump"
     local db_size=""
 
-    log_step "Đang dump cơ sở dữ liệu PostgreSQL '${DB_NAME}'..."
-    (cd /tmp && sudo -u postgres pg_dump --clean --if-exists --no-owner --no-privileges "${DB_NAME}") \
+    log_step "Đang dump cơ sở dữ liệu PostgreSQL '${DB_NAME}' (định dạng custom -Fc)..."
+    (cd /tmp && sudo -u postgres pg_dump -Fc --no-owner --no-privileges "${DB_NAME}") \
         > "${dump_file}"
 
     if [[ ! -s "${dump_file}" ]]; then
-        die "${EX_ERR}" "File dump CSDL labdb.sql bị rỗng!"
+        die "${EX_ERR}" "File dump CSDL labdb.dump bị rỗng!"
     fi
     db_size="$(du -h "${dump_file}" | awk '{print $1}')"
     log_ok "Dump CSDL '${DB_NAME}' thành công (${db_size})."
@@ -253,11 +253,11 @@ collect_web_and_metadata() {
     fi
 
     local dump_sha="" notes_rows=""
-    dump_sha="$(sha256sum "${work_dir}/labdb.sql" | awk '{print $1}')"
-    notes_rows="$(cd /tmp && sudo -u postgres psql -d "${DB_NAME}" -tAc "SELECT COUNT(*) FROM notes;")"
-    notes_rows="${notes_rows//[[:space:]]/}"
+    dump_sha="$(sha256sum "${work_dir}/labdb.dump" | awk '{print $1}')"
+    notes_rows="$(pg_restore -f - -t notes --data-only "${work_dir}/labdb.dump" \
+        | awk '/^COPY public\.notes /{flag=1; next} /^\\\.$/{flag=0} flag{c++} END{print c+0}')"
     if ! _is_uint "${notes_rows}"; then
-        die "${EX_ERR}" "Không thể đếm số dòng bảng notes (kết quả: '${notes_rows}')."
+        die "${EX_ERR}" "Không thể đếm số dòng bảng notes từ labdb.dump (kết quả: '${notes_rows}')."
     fi
 
     {
@@ -292,10 +292,9 @@ prune_local_backups() {
     fi
 
     for f in "${expired[@]}"; do
-        # Chốt chặn an toàn: chỉ xóa file nằm đúng bên trong BACKUP_DIR
         [[ -n "${f}" && "${f}" == "${dir}/"* ]] || continue
         log_info "Xóa bản sao lưu quá hạn (> ${RETENTION_DAYS} ngày): $(basename "${f}")"
-        run_mut rm -f -- "${f}"
+        run_mut rm -f -- "${f}" "${dir}/.checksums/$(basename "${f}").sha256"
         pruned=$(( pruned + 1 ))
     done
     log_ok "Retention (VM1): đã xử lý xóa ${pruned} bản sao lưu quá hạn."
@@ -314,6 +313,11 @@ sync_to_vm2() {
         die "${EX_PRECOND}" "${host_msg}"
     fi
 
+    if [[ -d "${BACKUP_DIR%/}/.checksums" ]]; then
+        run_mut ssh "${ssh_args[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p -- '${REMOTE_DIR%/}/.checksums' && chmod 700 -- '${REMOTE_DIR%/}/.checksums'"
+        run_mut rsync -az -e "${ssh_cmd}" "${BACKUP_DIR%/}/.checksums/" "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR%/}/.checksums/"
+    fi
+
     if [[ ! -r "${SSH_KEY}" ]]; then
         local key_msg="Không tìm thấy hoặc không đọc được khóa SSH: ${SSH_KEY}"
         notify_failure "Backup rsync failed - Missing SSH_KEY" "${key_msg}"
@@ -330,19 +334,30 @@ sync_to_vm2() {
     local src="${BACKUP_DIR%/}/"
     local dst="${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR%/}/"
 
-    # 1. Đồng bộ sang VM2 (KHÔNG dùng --delete để tránh xóa lây toàn bộ lịch sử khi VM1 trống)
     run_mut ssh "${ssh_args[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p -- '${REMOTE_DIR%/}'"
-    run_mut rsync -az \
+    run_mut rsync -a \
         --include='labapp_*.tar.gz' \
         --exclude='*' \
         -e "${ssh_cmd}" \
         "${src}" "${dst}"
 
-    # 2. Áp dụng chính sách retention độc lập trên VM2
+    if [[ -d "${BACKUP_DIR%/}/.checksums" ]]; then
+        run_mut ssh "${ssh_args[@]}" "${REMOTE_USER}@${REMOTE_HOST}" \
+            "mkdir -p -- '${REMOTE_DIR%/}/.checksums' && chmod 700 -- '${REMOTE_DIR%/}/.checksums'"
+        run_mut rsync -a -e "${ssh_cmd}" \
+            "${BACKUP_DIR%/}/.checksums/" "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR%/}/.checksums/"
+    fi
+
     log_info "Đang áp dụng chính sách lưu giữ (> ${RETENTION_DAYS} ngày) trên VM2..."
     run_mut ssh "${ssh_args[@]}" "${REMOTE_USER}@${REMOTE_HOST}" \
-        "find '${REMOTE_DIR%/}' -maxdepth 1 -type f -name 'labapp_*.tar.gz' -mtime +${RETENTION_DAYS} -delete"
-
+        "find '${REMOTE_DIR%/}' -maxdepth 1 -type f -name 'labapp_*.tar.gz' -mtime +${RETENTION_DAYS} -delete && \
+        if [ -d '${REMOTE_DIR%/}/.checksums' ]; then \
+        for s in '${REMOTE_DIR%/}/.checksums'/*.sha256; do \
+            [ -e \"\$s\" ] || continue; \
+            pkg=\"${REMOTE_DIR%/}/\$(basename \"\$s\" .sha256)\"; \
+            [ -f \"\$pkg\" ] || rm -f -- \"\$s\"; \
+        done; \
+        fi"
     log_ok "Đồng bộ rsync và retention trên VM2 (${dst}) hoàn tất."
 }
 
