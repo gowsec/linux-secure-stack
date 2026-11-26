@@ -313,11 +313,6 @@ sync_to_vm2() {
         die "${EX_PRECOND}" "${host_msg}"
     fi
 
-    if [[ -d "${BACKUP_DIR%/}/.checksums" ]]; then
-        run_mut ssh "${ssh_args[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p -- '${REMOTE_DIR%/}/.checksums' && chmod 700 -- '${REMOTE_DIR%/}/.checksums'"
-        run_mut rsync -az -e "${ssh_cmd}" "${BACKUP_DIR%/}/.checksums/" "${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR%/}/.checksums/"
-    fi
-
     if [[ ! -r "${SSH_KEY}" ]]; then
         local key_msg="Không tìm thấy hoặc không đọc được khóa SSH: ${SSH_KEY}"
         notify_failure "Backup rsync failed - Missing SSH_KEY" "${key_msg}"
