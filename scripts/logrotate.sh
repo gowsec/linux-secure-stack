@@ -31,9 +31,10 @@ readonly SCRIPT_DESC="Rotate, compress, and prune log files for ops-toolkit"
 
 OPT_LOG_DIR="/var/log/${TOOLKIT_NAME}"
 OPT_KEEP=7                    # giữ N thế hệ đã xoay cho mỗi file log
-OPT_MIN_SIZE=0                # chỉ xoay nếu dung lượng >= BYTES (0 = luôn xoay)
+OPT_MIN_SIZE=1                # bỏ qua file rỗng (0 byte) mặc định
 OPT_COMPRESS=1                # 1 = nén gzip bản đã xoay, 0 = giữ nguyên
-POSITIONAL_ARGS=()
+OPT_COPYTRUNCATE=0            # 1 = copy rồi truncate tại chỗ (giữ nguyên inode cho nginx/auditd)
+OPT_POSTROTATE=""             # lệnh chạy sau khi xoay (vd: "systemctl reload nginx")
 
 # -----------------------------------------------------------------------------
 # TRỢ GIÚP
@@ -54,9 +55,11 @@ OPTIONS
     -d, --dir DIR         Target log directory when no FILE is given
                           (default: /var/log/${TOOLKIT_NAME})
     -k, --keep N          Number of rotated generations to keep per log (default: 7)
-    -s, --min-size BYTES  Only rotate files >= BYTES in size (default: 0)
-    -z, --no-compress     Skip gzip compression of rotated logs
     -c, --config FILE     Config file (default: ${CONFIG_FILE})
+    -s, --min-size BYTES  Only rotate files >= BYTES in size (default: 1)
+    -z, --no-compress     Skip gzip compression of rotated logs
+    -T, --copytruncate    Copy log file and truncate in place (keeps open inode)
+    -P, --postrotate CMD  Run shell command after rotation before compressing
 
 ARGUMENTS
     FILE...               Optional specific log file(s) to rotate. If omitted,
@@ -91,7 +94,7 @@ die_usage() {
 parse_args() {
     if ! expand_long_opts \
         help=h version=V verbose=v quiet=q dry-run=n \
-        dir=d: keep=k: min-size=s: no-compress=z config=c: \
+        dir=d: keep=k: min-size=s: no-compress=z copytruncate=T postrotate=P: config=c: \
         -- "$@"; then
         usage >&2
         LIB_QUIET_EXIT=1
@@ -101,7 +104,7 @@ parse_args() {
 
     local opt
     OPTIND=1
-    while getopts ":hVvqnd:k:s:zc:" opt; do
+    while getopts ":hVvqnd:k:s:zTP:c:" opt; do
         case "${opt}" in
             h) usage; LIB_QUIET_EXIT=1; exit "${EX_OK}" ;;
             V) echo "${SCRIPT_NAME} v${SCRIPT_VERSION} (lib ${LIB_VERSION})"; LIB_QUIET_EXIT=1; exit "${EX_OK}" ;;
@@ -114,6 +117,8 @@ parse_args() {
             z) OPT_COMPRESS=0 ;;
             c) CONFIG_FILE="${OPTARG}" ;;
             :) die_usage "Option -${OPTARG} requires an argument." ;;
+            T) OPT_COPYTRUNCATE=1 ;;
+            P) OPT_POSTROTATE="${OPTARG}" ;;
             \?) die_usage "Unknown option: -${OPTARG}" ;;
         esac
     done
@@ -204,14 +209,24 @@ rotate_file() {
     owner="$(stat -c '%u:%g' -- "${file}" 2>/dev/null || echo "0:0")"
 
     log_info "Rotating: ${file} -> $(basename "${rotated}")"
-    run_mut mv -- "${file}" "${rotated}"
-    run_mut touch -- "${file}"
-    run_mut chmod "${mode}" -- "${file}"
-    run_mut chown "${owner}" -- "${file}"
+    if (( OPT_COPYTRUNCATE )); then
+        run_mut cp -p -- "${file}" "${rotated}" || return 2
+        run_mut truncate -s 0 -- "${file}" || return 2
+    else
+        run_mut mv -- "${file}" "${rotated}" || return 2
+        run_mut touch -- "${file}" || return 2
+        run_mut chmod "${mode}" -- "${file}" || return 2
+        run_mut chown "${owner}" -- "${file}" || return 2
+    fi
+
+    if [[ -n "${OPT_POSTROTATE}" ]]; then
+        log_debug "Running postrotate hook: ${OPT_POSTROTATE}"
+        run_mut sh -c "${OPT_POSTROTATE}" || return 2
+    fi
 
     if (( OPT_COMPRESS == 1 )); then
         log_debug "Compressing: $(basename "${rotated}")"
-        run_mut gzip -f -- "${rotated}"
+        run_mut gzip -f -- "${rotated}" || return 2
     fi
     return 0
 }
@@ -256,7 +271,7 @@ prune_old() {
 # -----------------------------------------------------------------------------
 run() {
     local -a targets=()
-    local f dir base stem rotated_count=0 skipped_count=0
+    local f dir base stem rotated_count=0 skipped_count=0 failed_count=0 rc=0
 
     if (( ${#POSITIONAL_ARGS[@]} > 0 )); then
         log_section "Log Rotation - ${#POSITIONAL_ARGS[@]} target file(s)"
@@ -291,16 +306,24 @@ run() {
         base="$(basename "${f}")"
         stem="$(_log_stem "${base}")"
 
-        if rotate_file "${f}"; then
+        rc=0
+        rotate_file "${f}" || rc=$?
+        if (( rc == 0 )); then
             rotated_count=$(( rotated_count + 1 ))
-        else
+        elif (( rc == 1 )); then
             skipped_count=$(( skipped_count + 1 ))
+        else
+            failed_count=$(( failed_count + 1 ))
+            log_error "Failed to rotate: ${f}"
         fi
 
         prune_old "${dir}" "${stem}" "${OPT_KEEP}"
     done
 
-    log_step "Summary: rotated=${rotated_count}, skipped=${skipped_count}, keep<=${OPT_KEEP}"
+    log_step "Summary: rotated=${rotated_count}, skipped=${skipped_count}, failed=${failed_count}, keep<=${OPT_KEEP}"
+    if (( failed_count > 0 )); then
+        return "${EX_ERR}"
+    fi
 }
 
 # -----------------------------------------------------------------------------
@@ -314,7 +337,7 @@ main() {
 
     parse_args "$@"
     validate
-    run
+    run || exit $?
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

@@ -1,0 +1,12 @@
+[Unit]
+Description=Linux Secure Stack - System Health Check
+After=network-online.target postgresql.service nginx.service labapp.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/opt/ops-toolkit/healthcheck.sh
+StandardOutput=journal
+StandardError=journal

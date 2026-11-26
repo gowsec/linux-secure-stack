@@ -160,7 +160,7 @@ validate() {
     load_config "${CONFIG_FILE}" || die "${EX_PRECOND}" "Invalid configuration (${CONFIG_FILE})."
     require_root
     require_cmds systemctl curl cp mkdir rm chmod chown
-    acquire_lock "deploy"
+    acquire_lock "labapp-data"
 
     # Giá trị mặc định theo contract.md
     APP_DIR="${APP_DIR:-/opt/labapp}"
@@ -176,6 +176,9 @@ validate() {
     APP_GROUP="${APP_GROUP:-labapp}"
     WEB_USER="${WEB_USER:-www-data}"
     WEB_GROUP="${WEB_GROUP:-www-data}"
+
+    APP_HOST="${APP_HOST:-app.lab.local}"
+    HTTPS_PORT="${HTTPS_PORT:-443}"
 
     # Xác định thư mục nguồn (SRC_DIR)
     local raw_src="${OPT_SRC:-${REPO_ROOT}}"
@@ -203,8 +206,6 @@ step_snapshot() {
 
     if (( OPT_DRY_RUN )); then
         log_warn "DRY-RUN: would create snapshot at ${snap_dir}"
-        _SNAPSHOT_DIR="${snap_dir}"
-        _NEED_ROLLBACK=1
         return 0
     fi
 
@@ -225,23 +226,17 @@ step_snapshot() {
 
     # 2. Snapshot Webroot
     if [[ -d "${WEB_ROOT}" ]]; then
-        cp -a "${WEB_ROOT}/." "${snap_dir}/webroot/" 2>/dev/null || true
+        cp -a "${WEB_ROOT}/." "${snap_dir}/webroot/"
         log_debug "Snapshot webroot saved."
     fi
 
     # 3. Snapshot Nginx configs & symlinks
+    # 3. Snapshot Nginx configs & symlinks
     if [[ -d "${NGINX_SITES_DIR}" ]]; then
-        for f in "${NGINX_SITES_DIR}"/*; do
-            if [[ -f "${f}" ]]; then cp -a "${f}" "${snap_dir}/nginx/sites-available/"; fi
-        done
+        cp -a "${NGINX_SITES_DIR}/." "${snap_dir}/nginx/sites-available/"
     fi
     if [[ -d "${NGINX_ENABLED_DIR}" ]]; then
-        for f in "${NGINX_ENABLED_DIR}"/*; do
-            if [[ -L "${f}" ]]; then
-                # Lưu target của symlink
-                readlink -f "${f}" > "${snap_dir}/nginx/sites-enabled/$(basename "${f}").target" 2>/dev/null || true
-            fi
-        done
+        cp -a "${NGINX_ENABLED_DIR}/." "${snap_dir}/nginx/sites-enabled/"
     fi
 
     # 4. Snapshot Systemd Unit
@@ -314,9 +309,10 @@ step_install() {
     if [[ -d "${SRC_DIR}/configs/nginx" ]]; then
         mkdir -p "${NGINX_SITES_DIR}" "${NGINX_ENABLED_DIR}"
         log_info "Deploying Nginx configurations -> ${NGINX_SITES_DIR}..."
+        local cfg bname
         for cfg in "${SRC_DIR}/configs/nginx"/*.conf; do
             if [[ -f "${cfg}" ]]; then
-                local bname; bname="$(basename "${cfg}")"
+                bname="$(basename "${cfg}")"
                 cp -a "${cfg}" "${NGINX_SITES_DIR}/${bname}"
                 chown root:root "${NGINX_SITES_DIR}/${bname}"
                 chmod 644 "${NGINX_SITES_DIR}/${bname}"
@@ -360,7 +356,7 @@ step_test() {
         local nginx_err
         if ! nginx_err="$(nginx -t 2>&1)"; then
             echo "${nginx_err}" >&2
-            die "${EX_ERR}" "Nginx configuration syntax test FAILED:\n${nginx_err}"
+            die "${EX_ERR}" "Nginx configuration syntax test FAILED:"$'\n'"${nginx_err}"
         fi
         log_ok "Nginx syntax is valid."
     fi
@@ -374,7 +370,7 @@ step_test() {
         local py_err
         if ! py_err="$("${py_bin}" -c 'import ast, sys; [ast.parse(open(f, "rb").read(), filename=f) for f in sys.argv[1:]]' "${APP_DIR}"/*.py 2>&1)"; then
             echo "${py_err}" >&2
-            die "${EX_ERR}" "Python syntax verification FAILED on deployed code:\n${py_err}"
+            die "${EX_ERR}" "Python syntax verification FAILED on deployed code:"$'\n'"${py_err}"
         fi
         log_ok "Python application syntax verified."
     fi
@@ -432,31 +428,29 @@ step_verify() {
         return 1
     fi
 
-    # 2. Polling HTTP Health endpoint (kiểm tra cả qua Nginx và trực tiếp)
-    local health_passed=0 http_code="000"
-    log_info "Probing health endpoint (via Nginx HTTPS and direct)..."
+    # 2. Polling HTTP Health endpoint (bắt buộc CẢ Nginx HTTPS và direct đều trả về 200)
+    local nginx_code="000" direct_code="000" nginx_ok=0 direct_ok=0
+    log_info "Probing health endpoint (both Nginx HTTPS and direct)..."
 
     for (( i=1; i<=VERIFY_TIMEOUT; i++ )); do
-        # Thử qua Nginx HTTPS với Host header app.lab.local (chấp nhận self-signed cert -k)
-        http_code="$(curl -s -k -o /dev/null -w "%{http_code}" --max-time 3 \
-            -H "Host: app.lab.local" https://127.0.0.1/health 2>/dev/null || true)"
+        nginx_code="$(curl -sS -k -o /dev/null -w "%{http_code}" --max-time 2 \
+            --resolve "${APP_HOST}:${HTTPS_PORT}:127.0.0.1" \
+            "https://${APP_HOST}:${HTTPS_PORT}/health" 2>/dev/null || true)"
+        direct_code="$(curl -sS -o /dev/null -w "%{http_code}" --max-time 2 \
+            "${HEALTH_URL}" 2>/dev/null || true)"
 
-        if [[ "${http_code}" != "200" ]]; then
-            # Thử qua endpoint cục bộ trực tiếp (default 127.0.0.1:8000/health)
-            http_code="$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 \
-                "${HEALTH_URL}" 2>/dev/null || true)"
-        fi
+        if [[ "${nginx_code}" == "200" ]]; then nginx_ok=1; else nginx_ok=0; fi
+        if [[ "${direct_code}" == "200" ]]; then direct_ok=1; else direct_ok=0; fi
 
-        if [[ "${http_code}" == "200" ]]; then
-            health_passed=1
-            log_ok "Health check passed (HTTP 200) on attempt ${i}."
+        if (( nginx_ok == 1 && direct_ok == 1 )); then
+            log_ok "Health check passed (Nginx=${nginx_code}, direct=${direct_code}) on attempt ${i}."
             break
         fi
         sleep 1
     done
 
-    if (( health_passed == 0 )); then
-        log_error "Health endpoint verification FAILED after ${VERIFY_TIMEOUT}s (last HTTP status: ${http_code:-000})."
+    if (( nginx_ok == 0 || direct_ok == 0 )); then
+        log_error "Health endpoint verification FAILED after ${VERIFY_TIMEOUT}s (Nginx=${nginx_code}, direct=${direct_code})."
         return 1
     fi
 
@@ -469,6 +463,17 @@ step_verify() {
 # -----------------------------------------------------------------------------
 # ROLLBACK TỰ ĐỘNG KHI CÓ LỖI (GỌI TỪ EXIT HOOK CỦA LIB.SH)
 # -----------------------------------------------------------------------------
+restore_dir_exact() {
+    local backup_dir="$1" target_dir="$2"
+    if [[ ! -d "${backup_dir}" ]]; then
+        log_error "Rollback snapshot directory missing: ${backup_dir}"
+        return 1
+    fi
+    mkdir -p "${target_dir}"
+    find "${target_dir}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+    cp -a "${backup_dir}/." "${target_dir}/"
+}
+
 do_rollback() {
     log_error "DEPLOY FAILED OR INTERRUPTED! Starting automatic rollback..."
 
@@ -492,29 +497,24 @@ do_rollback() {
             if [[ -d "${APP_DIR}/venv/bin" ]]; then chmod -R 755 "${APP_DIR}/venv/bin" 2>/dev/null || true; fi
         fi
 
-        # 2. Phục hồi Webroot
-        if [[ -d "${_SNAPSHOT_DIR}/webroot" && -d "${WEB_ROOT}" ]]; then
-            cp -a "${_SNAPSHOT_DIR}/webroot/." "${WEB_ROOT}/" || true
+        # 2. Phục hồi Webroot (xóa sạch file mới phát sinh rồi chép lại snapshot)
+        if [[ -d "${_SNAPSHOT_DIR}/webroot" ]]; then
+            restore_dir_exact "${_SNAPSHOT_DIR}/webroot" "${WEB_ROOT}" || \
+                log_error "Could not fully restore webroot."
             if id "${WEB_USER}" &>/dev/null; then chown -R "${WEB_USER}:${WEB_GROUP}" "${WEB_ROOT}" || true; fi
         fi
 
-        # 3. Phục hồi Nginx
-        if [[ -d "${_SNAPSHOT_DIR}/nginx/sites-available" ]]; then
-            cp -a "${_SNAPSHOT_DIR}/nginx/sites-available/." "${NGINX_SITES_DIR}/" || true
-        fi
-        if [[ -d "${_SNAPSHOT_DIR}/nginx/sites-enabled" ]]; then
-            for tgt_file in "${_SNAPSHOT_DIR}/nginx/sites-enabled"/*.target; do
-                if [[ -f "${tgt_file}" ]]; then
-                    local site_name; site_name="$(basename "${tgt_file}" .target)"
-                    local real_target; real_target="$(cat "${tgt_file}")"
-                    ln -sf "${real_target}" "${NGINX_ENABLED_DIR}/${site_name}" || true
-                fi
-            done
-        fi
+        # 3. Phục hồi Nginx (xóa sạch file/symlink hỏng mới thêm rồi nạp lại snapshot)
+        restore_dir_exact "${_SNAPSHOT_DIR}/nginx/sites-available" "${NGINX_SITES_DIR}" || \
+            log_error "Could not fully restore Nginx sites-available."
+        restore_dir_exact "${_SNAPSHOT_DIR}/nginx/sites-enabled" "${NGINX_ENABLED_DIR}" || \
+            log_error "Could not fully restore Nginx sites-enabled."   
 
-        # 4. Phục hồi Systemd
+        # 4. Phục hồi Systemd (xóa unit mới nếu trước deploy chưa từng tồn tại)
         if [[ -f "${_SNAPSHOT_DIR}/systemd/${APP_SERVICE}.service" ]]; then
             cp -a "${_SNAPSHOT_DIR}/systemd/${APP_SERVICE}.service" "${SYSTEMD_SYSTEM_DIR}/" || true
+        else
+            rm -f -- "${SYSTEMD_SYSTEM_DIR}/${APP_SERVICE}.service" 2>/dev/null || true
         fi
 
         # 5. Reload lại hệ thống về bản cũ
@@ -584,10 +584,11 @@ run() {
     fi
 
     if (( OPT_FORCE == 0 && OPT_DRY_RUN == 0 )); then
+        if ! _is_interactive; then
+            die "${EX_PRECOND}" "Non-interactive mode requires --force (-f) to deploy."
+        fi
         if ! ask_yes_no "Proceed with deployment from '${SRC_DIR}'?" n; then
-            log_info "Deployment cancelled by user."
-            LIB_QUIET_EXIT=1
-            exit "${EX_OK}"
+            die "${EX_PRECOND}" "Deployment cancelled by user."
         fi
     fi
 
@@ -600,7 +601,11 @@ run() {
         die "${EX_ERR}" "Deployment verification failed! Triggering automatic rollback."
     fi
 
-    prune_deploy_snapshots
+    if (( OPT_DRY_RUN == 0 )); then
+        prune_deploy_snapshots
+    else
+        log_info "DRY-RUN: skipping snapshot retention cleanup; no snapshots were changed."
+    fi
     log_section "Deploy completed successfully for ${APP_SERVICE} ✓"
 }
 
