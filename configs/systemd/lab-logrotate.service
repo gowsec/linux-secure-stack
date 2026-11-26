@@ -6,6 +6,6 @@ After=local-fs.target
 Type=oneshot
 User=root
 Group=root
-ExecStart=/opt/ops-toolkit/scripts/logrotate.sh
+ExecStart=/opt/ops-toolkit/logrotate.sh
 StandardOutput=journal
 StandardError=journal

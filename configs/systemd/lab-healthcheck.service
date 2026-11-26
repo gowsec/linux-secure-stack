@@ -7,6 +7,6 @@ Wants=network-online.target
 Type=oneshot
 User=root
 Group=root
-ExecStart=/opt/ops-toolkit/scripts/healthcheck.sh
+ExecStart=/opt/ops-toolkit/healthcheck.sh
 StandardOutput=journal
 StandardError=journal

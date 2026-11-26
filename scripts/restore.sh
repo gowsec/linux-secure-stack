@@ -300,6 +300,7 @@ _read_db_password() {
 restore_database() {
     local dump_file="$1"
     local grants_file="${SCRIPT_DIR}/../configs/db/grants.sql"
+    [[ -r "${grants_file}" ]] || grants_file="/etc/ops-toolkit/grants.sql"
     local role_exists="" db_exists="" db_pass=""
 
     [[ "${DB_USER}" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || die "${EX_PRECOND}" "Tên DB_USER không hợp lệ: '${DB_USER}'"
