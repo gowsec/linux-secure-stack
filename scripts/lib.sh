@@ -37,9 +37,10 @@ readonly _LIB_SH_LOADED=1
 # -----------------------------------------------------------------------------
 # HẰNG SỐ & BIẾN TOÀN CỤC
 # -----------------------------------------------------------------------------
-readonly LIB_VERSION="2.0.0"
+readonly LIB_VERSION="2.1.0"
 readonly TOOLKIT_NAME="ops-toolkit"
 readonly _LIB_SELF="${BASH_SOURCE[0]}"          # đường dẫn lib.sh như bash thấy
+readonly _ROOT_PID="${BASHPID}"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"; readonly TIMESTAMP
 
 # Tên script gọi lib (đáy của BASH_SOURCE), dùng đặt tên file log và lock
@@ -224,21 +225,23 @@ log_step() {
 #   trap 'lib_on_signal TERM 15' TERM
 # -----------------------------------------------------------------------------
 
-# Dựng chuỗi call-stack (bỏ frame của lib) vào _STACK_STR
+# Dựng chuỗi call-stack (bỏ frame của lib và frame top-level 'main' mặc định của Bash)
 _lib_stack() {
     local i n="${#FUNCNAME[@]}" out="" count=0
     for (( i = 1; i < n && count < 8; i++ )); do
         if [[ "${BASH_SOURCE[i]}" == "${_LIB_SELF}" ]]; then continue; fi
+        if (( i == n - 1 )) && [[ "${FUNCNAME[i]}" == "main" ]]; then continue; fi
         out+="${FUNCNAME[i]}() <- "
         count=$(( count + 1 ))
     done
     _STACK_STR="${out% <- }"
 }
 
-# ERR: báo lỗi kèm file:dòng, lệnh và call-stack (chỉ báo một lần)
+# ERR: báo lỗi kèm file:dòng, lệnh và call-stack (chỉ báo một lần ở shell gốc)
 lib_on_err() {
     local rc="$1" line="$2" cmd="$3"
     local src="${BASH_SOURCE[1]##*/}"
+    if [[ "${BASHPID}" != "${_ROOT_PID}" ]]; then return 0; fi
     if (( _ERR_REPORTED )); then return 0; fi
     _ERR_REPORTED=1
     log_error "Command failed (rc=${rc}) at ${src}:${line}: ${cmd}"
