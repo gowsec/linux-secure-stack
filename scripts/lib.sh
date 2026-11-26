@@ -114,6 +114,9 @@ _lib_init_logfile() {
     _LOG_READY=1
     if [[ -n "${LOG_FILE}" ]]; then
         mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
+        if [[ ! -e "${LOG_FILE}" ]]; then
+            (umask 027 && : > "${LOG_FILE}") 2>/dev/null || true
+        fi
         return 0
     fi
     local dir="${LOG_DIR}"
@@ -125,8 +128,12 @@ _lib_init_logfile() {
         fi
     fi
     if [[ -n "${dir}" ]]; then
+        chmod 750 "${dir}" 2>/dev/null || true
         LOG_DIR="${dir}"
         LOG_FILE="${dir}/${_CALLER_NAME%.sh}.log"
+        if [[ ! -e "${LOG_FILE}" ]]; then
+            (umask 027 && : > "${LOG_FILE}") 2>/dev/null || true
+        fi
     fi
 }
 
@@ -283,7 +290,8 @@ _cleanup_temp() {
 # EXIT: dừng spinner, chạy hook, xóa file tạm, in tổng kết (rc là mã thoát gốc)
 lib_on_exit() {
     local rc="${1:-0}"
-    trap - ERR INT TERM
+    trap - ERR
+    trap '' INT TERM
     set +e
     local el=$(( SECONDS - _START_SECONDS ))
     spinner_stop
@@ -594,10 +602,11 @@ wait_for_network() {
 # -----------------------------------------------------------------------------
 readonly -a CONFIG_KEYS=(
     CPU_THRESHOLD RAM_THRESHOLD DISK_THRESHOLD MIN_FREE_MB
-    ALERT_EMAIL ALERT_FROM
+    ALERT_EMAIL ALERT_FROM ALERT_COOLDOWN
     WEB_SERVICE APP_SERVICE DB_SERVICE CHECK_SERVICES CHECK_PORTS
     APP_PORT DB_PORT HEALTH_URL HEALTH_URL_HOST
     APP_DIR WEB_ROOT NGINX_SITES_DIR DB_NAME DB_USER
+    APP_USER APP_GROUP APP_HOST HTTPS_PORT ENV_FILE
     BACKUP_DIR RETENTION_DAYS REMOTE_HOST REMOTE_USER REMOTE_DIR SSH_KEY
 )
 _CONFIG_LOADED_FROM=""
@@ -672,12 +681,14 @@ load_config() {
 
     local -A defaults=(
         [CPU_THRESHOLD]=90 [RAM_THRESHOLD]=85 [DISK_THRESHOLD]=80 [MIN_FREE_MB]=500
-        [ALERT_EMAIL]="" [ALERT_FROM]=""
+        [ALERT_EMAIL]="" [ALERT_FROM]="" [ALERT_COOLDOWN]=3600
         [WEB_SERVICE]="nginx" [APP_SERVICE]="labapp" [DB_SERVICE]="postgresql"
         [APP_PORT]=8000 [DB_PORT]=5432 [HEALTH_URL_HOST]=""
         [APP_DIR]="/opt/labapp" [WEB_ROOT]="/var/www/status"
         [NGINX_SITES_DIR]="/etc/nginx/sites-available"
         [DB_NAME]="labdb" [DB_USER]="labapp"
+        [APP_USER]="labapp" [APP_GROUP]="labapp"
+        [APP_HOST]="app.lab.local" [HTTPS_PORT]=443 [ENV_FILE]="/etc/labapp/labapp.env"
         [BACKUP_DIR]="/var/backups/labapp" [RETENTION_DAYS]=7
         [REMOTE_HOST]="" [REMOTE_USER]="backupuser"
         [REMOTE_DIR]="/srv/backup/lab-web01" [SSH_KEY]="/root/.ssh/backup_ed25519"
@@ -849,7 +860,8 @@ _health_metric() {   # NHÃN GIÁ_TRỊ NGƯỠNG
 _check_db_service() {
     local svc="$1"
     if [[ "${svc}" == "postgresql" || "${svc}" == "${DB_SERVICE:-postgresql}" ]]; then
-        if ! systemctl is-active --quiet 'postgresql@*' 2>/dev/null; then
+        if ! systemctl is-active --quiet 'postgresql@*' 2>/dev/null \
+           && ! systemctl is-active --quiet "${svc}" 2>/dev/null; then
             return 1
         fi
         if command -v pg_isready &>/dev/null && ! pg_isready -h 127.0.0.1 -p "${DB_PORT}" -q; then
@@ -906,6 +918,18 @@ health_collect() {
         fi
     fi
 
+    if [[ -n "${APP_HOST:-}" ]] && command -v curl &>/dev/null; then
+        local https_code=""
+        https_code="$(curl -ksS -o /dev/null -w '%{http_code}' --max-time 5 \
+            --resolve "${APP_HOST}:${HTTPS_PORT:-443}:127.0.0.1" \
+            "https://${APP_HOST}:${HTTPS_PORT:-443}/health" 2>/dev/null || true)"
+        if [[ "${https_code}" == "200" ]]; then
+            _health_add OK "HTTPS Nginx (${APP_HOST})" "200"
+        else
+            _health_add FAIL "HTTPS Nginx (${APP_HOST})" "returned ${https_code:-000} (expected 200)"
+        fi
+    fi
+
     if (( ${#HEALTH_ISSUES[@]} > 0 )); then return 1; fi
     return 0
 }
@@ -932,16 +956,42 @@ health_run() {
     local alert=1
     if [[ "${1:-}" == "--no-alert" ]]; then alert=0; fi
     local rc=0
+    local state_file="${LOG_DIR:-/tmp}/.healthcheck.state"
+    local cooldown="${ALERT_COOLDOWN:-3600}"
+    _is_uint "${cooldown}" || cooldown=3600
+
     health_collect || rc=$?
     health_print
     echo
     if (( rc == 0 )); then
+        if (( ! OPT_DRY_RUN )); then
+            rm -f -- "${state_file}" 2>/dev/null || true
+        fi
         log_ok "All checks passed."
         return 0
     fi
     log_error "${#HEALTH_ISSUES[@]} problem(s) detected."
     if (( alert )); then
-        send_alert "Health check failed (${#HEALTH_ISSUES[@]} problem(s))" "$(health_report_text)" || true
+        if (( OPT_DRY_RUN )); then
+            send_alert "Health check failed (${#HEALTH_ISSUES[@]} problem(s))" "$(health_report_text)" || true
+            return 1
+        fi
+        local now sig="" item_sig prev_ts=0 prev_sig=""
+        now="$(date +%s)"
+        for item_sig in "${HEALTH_ISSUES[@]}"; do
+            sig+="${item_sig%%:*};"
+        done
+        if [[ -r "${state_file}" ]]; then
+            IFS='|' read -r prev_ts prev_sig < "${state_file}" || true
+        fi
+        _is_uint "${prev_ts}" || prev_ts=0
+        if [[ "${sig}" != "${prev_sig}" ]] || (( now - prev_ts >= cooldown )); then
+            if send_alert "Health check failed (${#HEALTH_ISSUES[@]} problem(s))" "$(health_report_text)"; then
+                printf '%s|%s\n' "${now}" "${sig}" > "${state_file}" 2>/dev/null || true
+            fi
+        else
+            log_info "Alert suppressed by cooldown (${cooldown}s) for unchanged issues."
+        fi
     fi
     return 1
 }
