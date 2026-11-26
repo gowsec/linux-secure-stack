@@ -92,7 +92,8 @@ parse_args() {
         exit "${EX_USAGE}"
     fi
     set -- "${EXPANDED_ARGS[@]}"
-
+    local opt
+    OPTIND=1
     while getopts ":hVvqnfo:c:" opt; do
         # shellcheck disable=SC2034  # Boilerplate defaults: used in derived scripts
         case "${opt}" in
