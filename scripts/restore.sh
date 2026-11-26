@@ -323,7 +323,7 @@ restore_database() {
 
     log_step "Đang nạp lại CSDL '${DB_NAME}' bằng pg_restore trong một giao dịch (-1)..."
     (cd /tmp && sudo -u postgres pg_restore --clean --if-exists --no-owner --no-privileges -1 --exit-on-error \
-        -d "${DB_NAME}" "${dump_file}") >/dev/null
+        -d "${DB_NAME}") < "${dump_file}" >/dev/null
 
     log_step "Đang áp dụng phân quyền từ configs/db/grants.sql..."
     [[ -r "${grants_file}" ]] || die "${EX_PRECOND}" "Không tìm thấy file phân quyền: ${grants_file}"
