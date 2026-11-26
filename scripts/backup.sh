@@ -167,7 +167,8 @@ validate() {
     if (( ! OPT_LOCAL_ONLY )); then require_cmds rsync ssh; fi
 
     # Chặn chạy trùng khi systemd timer và quản trị viên chạy cùng lúc
-    acquire_lock "backup"
+    acquire_lock "labapp-data"
+    on_exit_register backup_on_exit
 
     # Kiểm tra cụm PostgreSQL sẵn sàng trước khi dump
     if command -v pg_isready &>/dev/null; then
@@ -178,7 +179,15 @@ validate() {
         fi
     fi
 
-    if (( ! OPT_DRY_RUN )); then
+    if [[ -e "${BACKUP_DIR}" ]]; then
+        [[ -d "${BACKUP_DIR}" ]] || die "${EX_PRECOND}" "Đường dẫn '${BACKUP_DIR}' không phải là thư mục."
+        local dir_uid dir_mode
+        dir_uid="$(stat -c '%u' -- "${BACKUP_DIR}")"
+        dir_mode="$(stat -c '%a' -- "${BACKUP_DIR}")"
+        if (( dir_uid != 0 )) || (( (8#${dir_mode} & 8#077) != 0 )); then
+            die "${EX_PRECOND}" "Thư mục '${BACKUP_DIR}' đã tồn tại với quyền quá rộng (${dir_mode}, uid=${dir_uid}); yêu cầu quyền 700 thuộc root."
+        fi
+    elif (( ! OPT_DRY_RUN )); then
         ensure_dir "${BACKUP_DIR}" "700" "root:root"
     fi
 
@@ -243,14 +252,22 @@ collect_web_and_metadata() {
         log_warn "Không tìm thấy ${APP_DIR}, bỏ qua mã nguồn app."
     fi
 
+    local dump_sha="" notes_rows=""
     dump_sha="$(sha256sum "${work_dir}/labdb.sql" | awk '{print $1}')"
+    notes_rows="$(cd /tmp && sudo -u postgres psql -d "${DB_NAME}" -tAc "SELECT COUNT(*) FROM notes;")"
+    notes_rows="${notes_rows//[[:space:]]/}"
+    if ! _is_uint "${notes_rows}"; then
+        die "${EX_ERR}" "Không thể đếm số dòng bảng notes (kết quả: '${notes_rows}')."
+    fi
+
     {
         printf 'TIMESTAMP=%s\n' "${TIMESTAMP}"
         printf 'HOSTNAME=%s\n' "${host_label}"
         printf 'DB_NAME=%s\n' "${DB_NAME}"
         printf 'DB_DUMP_SHA256=%s\n' "${dump_sha}"
+        printf 'NOTES_ROWS=%s\n' "${notes_rows}"
     } > "${work_dir}/backup_info.txt"
-    log_ok "Thu thập nội dung web và tạo checksum SHA256 hoàn tất."
+    log_ok "Thu thập nội dung web, checksum SHA256 và NOTES_ROWS=${notes_rows} hoàn tất."
 }
 
 # Xóa các bản sao lưu cũ hơn RETENTION_DAYS ngày trên VM1.
@@ -303,19 +320,30 @@ sync_to_vm2() {
         die "${EX_PRECOND}" "${key_msg}"
     fi
 
+    local -a ssh_args=(
+        -i "${SSH_KEY}"
+        -o BatchMode=yes
+        -o ConnectTimeout=10
+        -o StrictHostKeyChecking=accept-new
+    )
     local ssh_cmd="ssh -i ${SSH_KEY} -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new"
     local src="${BACKUP_DIR%/}/"
     local dst="${REMOTE_USER}@${REMOTE_HOST}:${REMOTE_DIR%/}/"
 
-    # --delete + --include='labapp_*.tar.gz' --exclude='*':
-    # Đồng bộ đúng file backup và tự xóa bản quá hạn trên VM2 khớp với VM1
-    run_mut rsync -az --delete \
+    # 1. Đồng bộ sang VM2 (KHÔNG dùng --delete để tránh xóa lây toàn bộ lịch sử khi VM1 trống)
+    run_mut ssh "${ssh_args[@]}" "${REMOTE_USER}@${REMOTE_HOST}" "mkdir -p -- '${REMOTE_DIR%/}'"
+    run_mut rsync -az \
         --include='labapp_*.tar.gz' \
         --exclude='*' \
         -e "${ssh_cmd}" \
         "${src}" "${dst}"
 
-    log_ok "Đồng bộ rsync sang VM2 (${dst}) hoàn tất."
+    # 2. Áp dụng chính sách retention độc lập trên VM2
+    log_info "Đang áp dụng chính sách lưu giữ (> ${RETENTION_DAYS} ngày) trên VM2..."
+    run_mut ssh "${ssh_args[@]}" "${REMOTE_USER}@${REMOTE_HOST}" \
+        "find '${REMOTE_DIR%/}' -maxdepth 1 -type f -name 'labapp_*.tar.gz' -mtime +${RETENTION_DAYS} -delete"
+
+    log_ok "Đồng bộ rsync và retention trên VM2 (${dst}) hoàn tất."
 }
 
 # -----------------------------------------------------------------------------
@@ -340,14 +368,26 @@ run() {
         return 0
     fi
 
-    make_temp_dir work_dir
+    work_dir="$(mktemp -d "${BACKUP_DIR%/}/.staging.XXXXXX")" \
+        || die "${EX_ERR}" "Không thể tạo thư mục tạm trong ${BACKUP_DIR}."
+    chmod 700 -- "${work_dir}"
+    _TEMP_PATHS+=("${work_dir}")
     dump_database "${work_dir}"
     collect_web_and_metadata "${work_dir}" "${host_label}"
 
+    local partial_path="${archive_path}.partial"
+    _TEMP_PATHS+=("${partial_path}")
+
     log_step "Đang nén bản sao lưu thành ${archive_path}..."
-    tar -czf "${archive_path}" -C "${work_dir}" .
-    chmod 600 -- "${archive_path}"
-    tar -tzf "${archive_path}" >/dev/null
+    tar -czf "${partial_path}" -C "${work_dir}" .
+    chmod 600 -- "${partial_path}"
+    tar -tzf "${partial_path}" >/dev/null
+    mv -f -- "${partial_path}" "${archive_path}"
+
+    mkdir -p "${BACKUP_DIR%/}/.checksums" && chmod 700 "${BACKUP_DIR%/}/.checksums"
+    sha256sum "${archive_path}" > "${BACKUP_DIR%/}/.checksums/${archive_name}.sha256"
+    chmod 600 "${BACKUP_DIR%/}/.checksums/${archive_name}.sha256"
+
     archive_size="$(du -h "${archive_path}" | awk '{print $1}')"
     log_ok "Tạo và kiểm tra toàn vẹn file nén thành công: ${archive_name} (${archive_size})."
 
@@ -370,7 +410,6 @@ main() {
     trap 'lib_on_signal TERM 15' TERM
 
     parse_args "$@"
-    on_exit_register backup_on_exit
     validate
     run
 }
