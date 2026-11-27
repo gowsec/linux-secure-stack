@@ -1,0 +1,11 @@
+[Unit]
+Description=Linux Secure Stack - Automated Backup (PostgreSQL + Web -> VM2)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/ops-toolkit/backup.sh
+StandardOutput=journal
+StandardError=journal

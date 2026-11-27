@@ -1,0 +1,2 @@
+# Keep kernel auditing enabled after rules are loaded and on boot.
+-e 1

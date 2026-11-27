@@ -1,0 +1,11 @@
+[Unit]
+Description=Linux Secure Stack - Rotate and Compress Toolkit Logs
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/opt/ops-toolkit/logrotate.sh
+StandardOutput=journal
+StandardError=journal
