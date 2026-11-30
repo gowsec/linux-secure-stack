@@ -102,46 +102,46 @@ Client → Nginx (reverse proxy, HTTPS) → App (systemd) → CSDL (chỉ localh
 
 ```mermaid
 flowchart LR
-    Client["Client<br/>trình duyệt / curl"]
+    Client["Client<br/>Trình duyệt / curl"]
 
-    subgraph HOST["Máy host: VirtualBox / VMware, mạng Host-Only"]
+    subgraph HOST["Máy host: VirtualBox · NAT + Tailscale"]
+        subgraph VM1["VM1: Máy chủ dịch vụ · Ubuntu 22.04"]
+            FW{{"UFW<br/>SSH · HTTP · HTTPS"}}
 
-        subgraph VM1["VM1: Máy chủ dịch vụ (Ubuntu 22.04)"]
-            FW{{"UFW: chặn mọi kết nối vào<br/>chỉ mở 22 SSH, 80, 443"}}
-
-            subgraph WEB["Nginx: reverse proxy + TLS tự ký"]
-                VH1["vhost 1: app.lab.local<br/>proxy_pass tới 127.0.0.1:8000"]
-                VH2["vhost 2: status.lab.local<br/>trang trạng thái tĩnh"]
+            subgraph WEB["Nginx · Reverse proxy · HTTPS"]
+                VH1["app.lab.local<br/>Ứng dụng web"]
+                VH2["status.lab.local<br/>Trang trạng thái"]
             end
 
-            APP["Ứng dụng Flask/FastAPI<br/>chạy bằng systemd<br/>EnvironmentFile quyền 600"]
-            DB[("PostgreSQL / MySQL<br/>chỉ nghe 127.0.0.1")]
+            APP["Flask + Gunicorn<br/>systemd"]
+            DB[("PostgreSQL<br/>localhost")]
 
-            SEC["Bảo mật<br/>fail2ban, auditd, Lynis"]
-            TOOLS["Bộ công cụ Bash<br/>menu, deploy, backup,<br/>restore, health-check, logrotate"]
+            SEC["Bảo mật<br/>SSH · Fail2ban · Auditd · Lynis"]
+            TOOLS["Bash Toolkit<br/>Deploy · Backup · Restore<br/>Health-check · Logrotate"]
         end
 
-        subgraph VM2["VM2: Nhận sao lưu / bastion"]
-            BK[("Thư mục backup<br/>mount riêng qua fstab<br/>nén + timestamp + retention")]
+        subgraph VM2["VM2: Máy nhận backup · Ubuntu 22.04"]
+            BK[("Kho backup riêng<br/>Mount tự động · Retention")]
         end
     end
 
-    Client -->|"HTTP 80 → redirect 301"| FW
-    Client -->|"HTTPS 443"| FW
+    Client -->|"HTTP / HTTPS"| FW
     FW --> WEB
-    VH1 -->|"127.0.0.1:8000"| APP
-    APP -->|"127.0.0.1:5432<br/>role đặc quyền tối thiểu"| DB
+    VH1 -->|"Proxy nội bộ"| APP
+    APP -->|"Truy vấn dữ liệu"| DB
 
-    TOOLS -.->|"deploy, reload an toàn"| WEB
-    TOOLS -.->|"dump DB"| DB
-    TOOLS -.->|"health-check"| APP
+    TOOLS -.->|"Deploy / Reload"| WEB
+    TOOLS -.->|"Backup / Dump"| DB
+    TOOLS -.->|"Health-check"| APP
     TOOLS ==>|"rsync qua SSH"| BK
-    SEC -.->|"bảo vệ SSH, theo dõi /etc/shadow"| VM1
+
+    SEC -.->|"Bảo vệ và giám sát"| VM1
 
     classDef tp1 fill:#dbeafe,stroke:#1d4ed8,color:#000
     classDef tp2 fill:#dcfce7,stroke:#15803d,color:#000
     classDef tp3 fill:#ede9fe,stroke:#6d28d9,color:#000
     classDef bak fill:#fef3c7,stroke:#b45309,color:#000
+
     class FW,VH1,VH2,SEC tp1
     class APP,DB tp2
     class TOOLS tp3
