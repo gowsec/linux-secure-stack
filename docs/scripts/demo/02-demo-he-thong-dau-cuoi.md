@@ -2,12 +2,12 @@
 
 | Mục | Nội dung |
 |---|---|
-| **Người trình bày** | **V1** (hạ tầng/SSH), trình bày một mình Phần A → B → C |
-| **Phần được trình bày thuộc về** | Nginx (V2); Flask, systemd (V3); PostgreSQL (V4) |
+| **Người trình bày** | **Người 1** (hạ tầng/SSH), trình bày một mình Phần A → B → C |
+| **Phần được trình bày thuộc về** | Nginx (Người 2); Flask, systemd (Người 3); PostgreSQL (Người 4) |
 | **Thời lượng mục tiêu** | 2–3 phút |
 | **VM chính** | `lab-web01` |
 
-> Demo 2 là phần **không phải của người trình bày**: Nginx (V2), Flask/systemd (V3), PostgreSQL (V4). V1 trình bày liền mạch theo luồng request: Phần A (Nginx/HTTPS/vhost) → Phần B (API/PostgreSQL) → Phần C (systemd tự restart).
+> Demo 2 là phần **không phải của người trình bày**: Nginx (Người 2), Flask/systemd (Người 3), PostgreSQL (Người 4). Người 1 trình bày liền mạch theo luồng request: Phần A (Nginx/HTTPS/vhost) → Phần B (API/PostgreSQL) → Phần C (systemd tự restart).
 
 ## 1. Mục tiêu
 
@@ -116,6 +116,8 @@ Cần giải thích: `0.0.0.0:80`/`0.0.0.0:443` (Nginx) mở ra ngoài; `127.0.0
    curl -skI https://status.lab.local/ | head -n 1
    # Nếu máy chưa có hosts, dùng Host header hoặc --resolve:
    curl -skI --resolve status.lab.local:443:100.113.123.14 https://status.lab.local/ | head -n 1
+   # Đúng gợi ý của đề (mục 3.3): chọn vhost bằng Host header, gọi thẳng IP VM1:
+   curl -skI -H 'Host: status.lab.local' https://100.113.123.14/ | head -n 1
    ```
 
    Mong đợi: 200. Nói rõ: cùng một IP và cùng cổng 443 nhưng nội dung khác nhau tùy `Host`.
@@ -183,7 +185,7 @@ else
 fi
 ```
 
-Chỉ kill khi `OLD_PID` là số PID dương và lệnh `kill` thành công. Các lệnh đọc trạng thái được bảo vệ bằng `|| true` để không làm gián đoạn phiên terminal nếu output có mã thoát khác 0. Khi rehearsal thành công, ghi nhận `NEW_PID` khác `OLD_PID`, service trở lại `active` và journal có sự kiện restart. Nếu PID không hợp lệ hoặc kill thất bại, khối lệnh chỉ báo `SKIP`, không dùng `exit 1` trong phiên SSH.
+Khi `systemctl status` hiện ra, **chỉ vào hai dòng**: `Loaded: ... enabled` (tự khởi động khi boot) và `Active: active (running)` (đang chạy); đề mục 4.2 yêu cầu thấy cả hai. Chỉ kill khi `OLD_PID` là số PID dương và lệnh `kill` thành công. Các lệnh đọc trạng thái được bảo vệ bằng `|| true` để không làm gián đoạn phiên terminal nếu output có mã thoát khác 0. Khi rehearsal thành công, ghi nhận `NEW_PID` khác `OLD_PID`, service trở lại `active` và journal có sự kiện restart. Nếu PID không hợp lệ hoặc kill thất bại, khối lệnh chỉ báo `SKIP`, không dùng `exit 1` trong phiên SSH.
 
 Lưu ý: `RestartSec=3` nên đợi ≥ 5–6 giây. Sau khi kill, kiểm tra lại bằng `curl -sk https://app.lab.local/health` thấy 200.
 
