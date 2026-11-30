@@ -1,8 +1,48 @@
-# Linux Project
+<h1 align="center">Linux Secure Stack</h1>
 
-Đồ án thực hành cuối kỳ môn **Hệ điều hành Linux & Ứng dụng**
-Trường Đại học Khoa học Tự nhiên, ĐHQG-HCM, Khoa Công nghệ Thông tin
+<p align="center">
+  <em>Secure Infrastructure · Web Application · Automated Operations</em>
+</p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Ubuntu_Server-22.04-E95420?logo=ubuntu&logoColor=white" />
+  <img src="https://img.shields.io/badge/Bash-Shell-4EAA25?logo=gnubash&logoColor=white" />
+  <img src="https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white" />
+  <img src="https://img.shields.io/badge/Flask-Web_App-000000?logo=flask&logoColor=white" />
+  <img src="https://img.shields.io/badge/PostgreSQL-Database-4169E1?logo=postgresql&logoColor=white" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Nginx-Reverse_Proxy-009639?logo=nginx&logoColor=white" />
+  <img src="https://img.shields.io/badge/systemd-Service_Manager-222222?logo=linux&logoColor=white" />
+  <img src="https://img.shields.io/badge/UFW-Firewall-E95420?logo=ubuntu&logoColor=white" />
+  <img src="https://img.shields.io/badge/Fail2ban-Security-red" />
+  <img src="https://img.shields.io/badge/Auditd-Auditing-blue" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Lynis-Security_Audit-6A5ACD" />
+  <img src="https://img.shields.io/badge/OpenSSL-TLS-721412?logo=openssl&logoColor=white" />
+  <img src="https://img.shields.io/badge/rsync-Backup-277A9F" />
+  <img src="https://img.shields.io/badge/ShellCheck-Shell_Lint-89E051?logo=gnu-bash&logoColor=black" />
+  <img src="https://img.shields.io/badge/VirtualBox%20%7C%20VMware-Virtualization-183A61?logo=virtualbox&logoColor=white" />
+</p>
+
+---
+
+<p align="center">
+  <strong>ĐỒ ÁN THỰC HÀNH CUỐI KỲ</strong>
+  <br/>
+  Hệ điều hành Linux & Ứng dụng
+  <br/><br/>
+  <strong>Trường Đại học Khoa học Tự nhiên</strong>
+  <br/>
+  Đại học Quốc gia Thành phố Hồ Chí Minh
+  <br/>
+  Khoa Công nghệ Thông tin
+</p>
+
+---
 ## Giới thiệu
 
 Đồ án xây dựng **một hệ thống duy nhất** chạy trên 2 máy ảo Linux, gồm ba thành phần liên kết với nhau:
