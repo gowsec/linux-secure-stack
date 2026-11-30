@@ -158,19 +158,32 @@ sequenceDiagram
     participant C as Client (curl)
     participant F as UFW
     participant N as Nginx
-    participant A as App (systemd)
-    participant D as Database
+    participant A as Flask / Gunicorn
+    participant D as PostgreSQL
+
+    Note over F,N: UFW kiểm soát truy cập vào VM1
 
     C->>F: HTTP :80
-    F->>N: cho qua (cổng 80 được mở)
-    N-->>C: 301 chuyển hướng sang HTTPS
-    C->>N: HTTPS :443 (TLS handshake, chứng chỉ tự ký)
-    N->>N: chọn vhost theo header Host
-    N->>A: proxy_pass 127.0.0.1:8000<br/>kèm X-Real-IP, X-Forwarded-For, Host
-    A->>D: truy vấn qua 127.0.0.1 (role riêng của app)
-    D-->>A: kết quả
-    A-->>N: response
-    N-->>C: response qua TLS
+    F->>N: Cho phép port 80
+    N-->>C: 301 Redirect sang HTTPS
+
+    C->>F: HTTPS :443
+    F->>N: Cho phép port 443
+    Note over C,N: TLS handshake với chứng chỉ tự ký
+
+    N->>N: Chọn virtual host theo Host header
+    Note over N: app.lab.local
+
+    N->>A: Proxy request đến 127.0.0.1:8000
+    Note over A: Flask chạy bằng Gunicorn,<br/>được quản lý bởi systemd
+
+    A->>D: Truy vấn DB qua localhost
+    D-->>A: Trả kết quả
+
+    A-->>N: HTTP response
+    N-->>C: HTTPS response
+
+    Note over N: status.lab.local được Nginx<br/>phục vụ trang HTML tĩnh trực tiếp
 ```
 
 ### Sơ đồ 3: Luồng sao lưu và khôi phục
