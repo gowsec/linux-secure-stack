@@ -1,0 +1,34 @@
+===== HOSTNAME =====
+lab-web01
+===== DATE =====
+2026-12-01 14:05:53
+===== UFW STATUS VERBOSE =====
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+80/tcp                     ALLOW IN    Anywhere                  
+443/tcp                    ALLOW IN    Anywhere                  
+22/tcp on tailscale0       ALLOW IN    Anywhere                  
+80/tcp (v6)                ALLOW IN    Anywhere (v6)             
+443/tcp (v6)               ALLOW IN    Anywhere (v6)             
+22/tcp (v6) on tailscale0  ALLOW IN    Anywhere (v6)             
+===== UFW STATUS NUMBERED =====
+Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] 80/tcp                     ALLOW IN    Anywhere                  
+[ 2] 443/tcp                    ALLOW IN    Anywhere                  
+[ 3] 22/tcp on tailscale0       ALLOW IN    Anywhere                  
+[ 4] 80/tcp (v6)                ALLOW IN    Anywhere (v6)             
+[ 5] 443/tcp (v6)               ALLOW IN    Anywhere (v6)             
+[ 6] 22/tcp (v6) on tailscale0  ALLOW IN    Anywhere (v6)             
+===== UFW SHOW ADDED =====
+Added user rules (see 'ufw status' for running firewall):
+ufw allow 80/tcp
+ufw allow 443/tcp
+ufw allow in on tailscale0 to any port 22 proto tcp
