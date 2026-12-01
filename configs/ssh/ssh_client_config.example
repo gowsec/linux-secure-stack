@@ -1,0 +1,17 @@
+# =============================================================================
+# ~/.ssh/config  trên LAPTOP của từng thành viên   -- FILE MẪU
+# Sau đó chỉ cần gõ:  ssh lab-web01   hoặc   ssh lab-backup01
+#
+# Thay <ten-dang-nhap> bằng tài khoản của mình trên VM, và hai IP Tailscale
+# bằng IP thật (xem bằng `tailscale status`).
+# Khóa riêng tư (id_ed25519) tuyệt đối không gửi cho ai hay đưa lên Git.
+# =============================================================================
+Host lab-web01
+    HostName <IP-Tailscale-VM1>
+    User <ten-dang-nhap>
+    IdentityFile ~/.ssh/id_ed25519
+
+Host lab-backup01
+    HostName <IP-Tailscale-VM2>
+    User <ten-dang-nhap>
+    IdentityFile ~/.ssh/id_ed25519
