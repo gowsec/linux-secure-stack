@@ -1,8 +1,48 @@
-# Linux Project
+<h1 align="center">Linux Secure Stack</h1>
 
-Đồ án thực hành cuối kỳ môn **Hệ điều hành Linux & Ứng dụng**
-Trường Đại học Khoa học Tự nhiên, ĐHQG-HCM, Khoa Công nghệ Thông tin
+<p align="center">
+  <em>Secure Infrastructure · Web Application · Automated Operations</em>
+</p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Ubuntu_Server-22.04-E95420?logo=ubuntu&logoColor=white" />
+  <img src="https://img.shields.io/badge/Bash-Shell-4EAA25?logo=gnubash&logoColor=white" />
+  <img src="https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white" />
+  <img src="https://img.shields.io/badge/Flask-Web_App-000000?logo=flask&logoColor=white" />
+  <img src="https://img.shields.io/badge/PostgreSQL-Database-4169E1?logo=postgresql&logoColor=white" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Nginx-Reverse_Proxy-009639?logo=nginx&logoColor=white" />
+  <img src="https://img.shields.io/badge/systemd-Service_Manager-222222?logo=linux&logoColor=white" />
+  <img src="https://img.shields.io/badge/UFW-Firewall-E95420?logo=ubuntu&logoColor=white" />
+  <img src="https://img.shields.io/badge/Fail2ban-Security-red" />
+  <img src="https://img.shields.io/badge/Auditd-Auditing-blue" />
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Lynis-Security_Audit-6A5ACD" />
+  <img src="https://img.shields.io/badge/OpenSSL-TLS-721412?logo=openssl&logoColor=white" />
+  <img src="https://img.shields.io/badge/rsync-Backup-277A9F" />
+  <img src="https://img.shields.io/badge/ShellCheck-Shell_Lint-89E051?logo=gnu-bash&logoColor=black" />
+  <img src="https://img.shields.io/badge/VirtualBox%20%7C%20VMware-Virtualization-183A61?logo=virtualbox&logoColor=white" />
+</p>
+
+---
+
+<p align="center">
+  <strong>ĐỒ ÁN THỰC HÀNH CUỐI KỲ</strong>
+  <br/>
+  Hệ điều hành Linux & Ứng dụng
+  <br/><br/>
+  <strong>Trường Đại học Khoa học Tự nhiên</strong>
+  <br/>
+  Đại học Quốc gia Thành phố Hồ Chí Minh
+  <br/>
+  Khoa Công nghệ Thông tin
+</p>
+
+---
 ## Giới thiệu
 
 Đồ án xây dựng **một hệ thống duy nhất** chạy trên 2 máy ảo Linux, gồm ba thành phần liên kết với nhau:
@@ -62,46 +102,46 @@ Client → Nginx (reverse proxy, HTTPS) → App (systemd) → CSDL (chỉ localh
 
 ```mermaid
 flowchart LR
-    Client["Client<br/>trình duyệt / curl"]
+    Client["Client<br/>Trình duyệt / curl"]
 
-    subgraph HOST["Máy host: VirtualBox / VMware, mạng Host-Only"]
+    subgraph HOST["Máy host: VirtualBox · NAT + Tailscale"]
+        subgraph VM1["VM1: Máy chủ dịch vụ · Ubuntu 22.04"]
+            FW{{"UFW<br/>SSH · HTTP · HTTPS"}}
 
-        subgraph VM1["VM1: Máy chủ dịch vụ (Ubuntu 22.04)"]
-            FW{{"UFW: chặn mọi kết nối vào<br/>chỉ mở 22 SSH, 80, 443"}}
-
-            subgraph WEB["Nginx: reverse proxy + TLS tự ký"]
-                VH1["vhost 1: app.lab.local<br/>proxy_pass tới 127.0.0.1:8000"]
-                VH2["vhost 2: status.lab.local<br/>trang trạng thái tĩnh"]
+            subgraph WEB["Nginx · Reverse proxy · HTTPS"]
+                VH1["app.lab.local<br/>Ứng dụng web"]
+                VH2["status.lab.local<br/>Trang trạng thái"]
             end
 
-            APP["Ứng dụng Flask/FastAPI<br/>chạy bằng systemd<br/>EnvironmentFile quyền 600"]
-            DB[("PostgreSQL / MySQL<br/>chỉ nghe 127.0.0.1")]
+            APP["Flask + Gunicorn<br/>systemd"]
+            DB[("PostgreSQL<br/>localhost")]
 
-            SEC["Bảo mật<br/>fail2ban, auditd, Lynis"]
-            TOOLS["Bộ công cụ Bash<br/>menu, deploy, backup,<br/>restore, health-check, logrotate"]
+            SEC["Bảo mật<br/>SSH · Fail2ban · Auditd · Lynis"]
+            TOOLS["Bash Toolkit<br/>Deploy · Backup · Restore<br/>Health-check · Logrotate"]
         end
 
-        subgraph VM2["VM2: Nhận sao lưu / bastion"]
-            BK[("Thư mục backup<br/>mount riêng qua fstab<br/>nén + timestamp + retention")]
+        subgraph VM2["VM2: Máy nhận backup · Ubuntu 22.04"]
+            BK[("Kho backup riêng<br/>Mount tự động · Retention")]
         end
     end
 
-    Client -->|"HTTP 80 → redirect 301"| FW
-    Client -->|"HTTPS 443"| FW
+    Client -->|"HTTP / HTTPS"| FW
     FW --> WEB
-    VH1 -->|"127.0.0.1:8000"| APP
-    APP -->|"127.0.0.1:5432<br/>role đặc quyền tối thiểu"| DB
+    VH1 -->|"Proxy nội bộ"| APP
+    APP -->|"Truy vấn dữ liệu"| DB
 
-    TOOLS -.->|"deploy, reload an toàn"| WEB
-    TOOLS -.->|"dump DB"| DB
-    TOOLS -.->|"health-check"| APP
+    TOOLS -.->|"Deploy / Reload"| WEB
+    TOOLS -.->|"Backup / Dump"| DB
+    TOOLS -.->|"Health-check"| APP
     TOOLS ==>|"rsync qua SSH"| BK
-    SEC -.->|"bảo vệ SSH, theo dõi /etc/shadow"| VM1
+
+    SEC -.->|"Bảo vệ và giám sát"| VM1
 
     classDef tp1 fill:#dbeafe,stroke:#1d4ed8,color:#000
     classDef tp2 fill:#dcfce7,stroke:#15803d,color:#000
     classDef tp3 fill:#ede9fe,stroke:#6d28d9,color:#000
     classDef bak fill:#fef3c7,stroke:#b45309,color:#000
+
     class FW,VH1,VH2,SEC tp1
     class APP,DB tp2
     class TOOLS tp3
@@ -118,19 +158,32 @@ sequenceDiagram
     participant C as Client (curl)
     participant F as UFW
     participant N as Nginx
-    participant A as App (systemd)
-    participant D as Database
+    participant A as Flask / Gunicorn
+    participant D as PostgreSQL
+
+    Note over F,N: UFW kiểm soát truy cập vào VM1
 
     C->>F: HTTP :80
-    F->>N: cho qua (cổng 80 được mở)
-    N-->>C: 301 chuyển hướng sang HTTPS
-    C->>N: HTTPS :443 (TLS handshake, chứng chỉ tự ký)
-    N->>N: chọn vhost theo header Host
-    N->>A: proxy_pass 127.0.0.1:8000<br/>kèm X-Real-IP, X-Forwarded-For, Host
-    A->>D: truy vấn qua 127.0.0.1 (role riêng của app)
-    D-->>A: kết quả
-    A-->>N: response
-    N-->>C: response qua TLS
+    F->>N: Cho phép port 80
+    N-->>C: 301 Redirect sang HTTPS
+
+    C->>F: HTTPS :443
+    F->>N: Cho phép port 443
+    Note over C,N: TLS handshake với chứng chỉ tự ký
+
+    N->>N: Chọn virtual host theo Host header
+    Note over N: app.lab.local
+
+    N->>A: Proxy request đến 127.0.0.1:8000
+    Note over A: Flask chạy bằng Gunicorn,<br/>được quản lý bởi systemd
+
+    A->>D: Truy vấn DB qua localhost
+    D-->>A: Trả kết quả
+
+    A-->>N: HTTP response
+    N-->>C: HTTPS response
+
+    Note over N: status.lab.local được Nginx<br/>phục vụ trang HTML tĩnh trực tiếp
 ```
 
 ### Sơ đồ 3: Luồng sao lưu và khôi phục

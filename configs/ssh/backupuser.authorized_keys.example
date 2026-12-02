@@ -1,0 +1,18 @@
+# =============================================================================
+# /home/backupuser/.ssh/authorized_keys   (VM2: lab-backup01)   -- FILE MẪU
+#
+# Một dòng duy nhất. Thay hai chỗ trong ngoặc <...>:
+#   100.113.123.14  : IP Tailscale của VM1 (lấy bằng: tailscale ip -4 trên VM1)
+#   <NOI-DUNG-KHOA-CONG-KHAI> : nội dung file /root/.ssh/backup_ed25519.pub của VM1
+#
+# Các tùy chọn đầu dòng:
+#   from="..."           chỉ chấp nhận kết nối từ IP của VM1
+#   no-pty               không cấp terminal tương tác
+#   no-port-forwarding   không cho chuyển tiếp cổng
+#   no-agent-forwarding  không cho chuyển tiếp ssh-agent
+#   no-X11-forwarding    không cho chuyển tiếp X11
+#
+# Quyền bắt buộc:  ~/.ssh = 700,  authorized_keys = 600,  chủ sở hữu = backupuser
+# KHÔNG đưa khóa riêng tư (backup_ed25519) vào kho Git. Khóa công khai thì được.
+# =============================================================================
+from="100.113.123.14",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 <NOI-DUNG-KHOA-CONG-KHAI> vm1-backup
