@@ -388,3 +388,134 @@ sudo augenrules --load && sudo systemctl enable --now auditd
 sudo lynis audit system --quick
 sudo /opt/ops-toolkit/healthcheck.sh --no-alert
 ```
+
+## Sử dụng bộ công cụ ops-toolkit
+
+Bộ công cụ quản trị được cài đặt tại `/opt/ops-toolkit/`, đọc cấu hình tập trung từ `/etc/ops-toolkit/ops.conf` (định dạng `KEY=VALUE`) và ghi nhật ký hoạt động vào `/var/log/ops-toolkit/<tên-script>.log`.
+
+### 1. Tham số dùng chung và mã thoát
+
+Tất cả 6 script đều hỗ trợ nhóm tùy chọn chuẩn:
+- `-h`, `--help`: Hiển thị hướng dẫn sử dụng, danh sách tham số và ví dụ lệnh.
+- `-V`, `--version`: In phiên bản hiện tại của script.
+- `-v`, `--verbose`: Xuất chi tiết từng bước thực thi ra màn hình.
+- `-n`, `--dry-run`: Chạy thử nghiệm (mô phỏng các bước, không ghi đè hay thay đổi hệ thống thật).
+- `-c`, `--config FILE`: Chỉ định tệp cấu hình thay thế cho `/etc/ops-toolkit/ops.conf`.
+
+**Quy ước mã thoát (Exit Codes):**
+- `0`: Thực thi thành công.
+- `1`: Lỗi chung trong quá trình chạy, tự động rollback (`deploy.sh`), hoặc phát hiện chỉ số vượt ngưỡng (`healthcheck.sh`).
+- `2`: Sai cú pháp dòng lệnh hoặc tham số không hợp lệ.
+- `3`: Thiếu điều kiện tiên quyết (không chạy bằng quyền `root`, không đủ dung lượng đĩa trống, thiếu khóa SSH).
+- `130` / `143`: Tiến trình bị ngắt bởi tín hiệu `SIGINT` (`Ctrl+C`) hoặc `SIGTERM`.
+
+---
+
+### 2. Điều phối tập trung qua Menu (`menu.sh`)
+
+`menu.sh` cung cấp giao diện dòng lệnh (TUI) để gọi nhanh các công cụ con mà không cần nhớ tham số từng lệnh:
+
+```bash
+# Mở menu tương tác (yêu cầu sudo cho các tác vụ thay đổi hệ thống)
+sudo /opt/ops-toolkit/menu.sh
+
+# Chạy trực tiếp một chức năng theo mã phím (ví dụ: healthcheck) ở chế độ dry-run
+sudo /opt/ops-toolkit/menu.sh -r healthcheck -n
+```
+
+- Tham số chính: `-r KEY` (chạy thẳng tác vụ tương ứng), `-n`, `-v`, `-V`, `-h`.
+- Mỗi công cụ được thực thi trong một tiến trình con độc lập nên lỗi hoặc thao tác `Ctrl+C` ở công cụ con không làm thoát menu chính.
+
+---
+
+### 3. Chi tiết từng công cụ vận hành
+
+#### Triển khai ứng dụng và cấu hình (`deploy.sh`)
+Đồng bộ mã nguồn ứng dụng, trang tĩnh, cấu hình Nginx và unit `systemd` từ thư mục nguồn vào hệ thống đang chạy, kèm cơ chế tự động hoàn tác (rollback) nếu kiểm tra thất bại.
+
+```bash
+# Kiểm tra trước các thay đổi sẽ áp dụng
+sudo /opt/ops-toolkit/deploy.sh --src /opt/linux-secure-stack --dry-run
+
+# Triển khai chính thức từ kho mã nguồn
+sudo /opt/ops-toolkit/deploy.sh --src /opt/linux-secure-stack
+```
+
+- **Tham số chính:** `--src DIR` (thư mục mã nguồn), `--force` (bỏ qua xác nhận), `--skip-test` (bỏ qua bước kiểm tra HTTP sau deploy), `--dry-run`.
+- **Cơ chế an toàn:** Tự tạo snapshot trạng thái trước khi ghi đè; kiểm tra cú pháp (`nginx -t`, `ast.parse` cho Python); nếu xảy ra lỗi hoặc bị ngắt giữa chừng, `EXIT` hook tự động phục hồi từ snapshot và gửi email cảnh báo.
+
+#### Sao lưu dữ liệu (`backup.sh`)
+Kết xuất cơ sở dữ liệu PostgreSQL (`labdb` định dạng `-Fc`), đóng gói mã nguồn `/opt/labapp` và `/var/www/status` kèm mã kiểm tra SHA256, dọn dẹp các bản cũ quá 7 ngày và đồng bộ sang VM2 qua `rsync`.
+
+```bash
+# Chạy sao lưu đầy đủ (cục bộ + đồng bộ sang VM2)
+sudo /opt/ops-toolkit/backup.sh
+
+# Chỉ sao lưu cục bộ trên VM1, bỏ qua đồng bộ rsync sang VM2
+sudo /opt/ops-toolkit/backup.sh --local-only
+```
+
+- **Tham số chính:** `-d DIR` (thư mục lưu trữ đích), `-r DAYS` (số ngày lưu giữ, mặc định `7`), `-l` / `--local-only` (không rsync sang VM2), `--no-alert`, `-c FILE`, `--dry-run`.
+- **Cơ chế an toàn:** Dùng khóa `flock` chống chạy chồng chéo; kiểm tra ngưỡng dung lượng trống (`DISK_THRESHOLD`, `MIN_FREE_MB`) và khóa SSH trước khi thực thi (thoát mã `3` và gửi mail cảnh báo nếu đĩa đầy).
+
+#### Khôi phục dữ liệu (`restore.sh`)
+Phục hồi cơ sở dữ liệu PostgreSQL và thư mục ứng dụng/webroot từ gói sao lưu `.tar.gz` trên VM1 hoặc kéo trực tiếp từ VM2.
+
+```bash
+# Liệt kê các bản sao lưu hiện có
+sudo /opt/ops-toolkit/restore.sh -l
+
+# Phục hồi từ bản mới nhất trên VM1 (bỏ qua bước gõ chữ RESTORE)
+sudo /opt/ops-toolkit/restore.sh --force
+
+# Kéo bản mới nhất từ VM2 về và phục hồi toàn bộ
+sudo /opt/ops-toolkit/restore.sh --from-remote --force
+
+# Chỉ khôi phục cơ sở dữ liệu từ một tệp chỉ định
+sudo /opt/ops-toolkit/restore.sh -b /var/backups/labapp/labapp_20261203_091912.tar.gz --db-only
+```
+
+- **Tham số chính:** `-b FILE` (chọn bản sao lưu cụ thể), `-f` / `--force` (bỏ qua xác nhận gõ từ khóa `RESTORE`), `-R` / `--from-remote` (lấy bản sao lưu từ VM2), `-l` (liệt kê bản sao lưu), `--db-only` (chỉ nạp lại CSDL).
+- **Cơ chế an toàn:** Đối chiếu mã băm SHA256 hai lớp (gói `.tar.gz` và tệp `labdb.dump` bên trong) trước khi nạp; nạp CSDL trong một giao dịch duy nhất (`pg_restore -1 --exit-on-error`) và kiểm chứng lại endpoint `/health` sau khi hoàn tất.
+
+#### Giám sát sức khỏe hệ thống (`healthcheck.sh`)
+Kiểm tra tài nguyên (CPU, RAM, dung lượng đĩa), trạng thái 8 dịch vụ cốt lõi (`nginx`, `labapp`, `postgresql`, `ssh`, `fail2ban`, `auditd`, `tailscaled`, `ufw`), cổng lắng nghe và phản hồi HTTP/HTTPS của ứng dụng.
+
+```bash
+# Kiểm tra nhanh trên terminal, không gửi email cảnh báo
+sudo /opt/ops-toolkit/healthcheck.sh --no-alert
+
+# Kiểm tra và gửi email báo cáo ngay lập tức qua msmtp
+sudo /opt/ops-toolkit/healthcheck.sh -m
+```
+
+- **Tham số chính:** `--no-alert` (tắt gửi email khi có lỗi), `-m` (ép gửi email báo cáo), `-n` (`--dry-run`), `-c FILE`.
+- **Cơ chế cảnh báo:** Trả về mã `1` nếu có chỉ số vượt ngưỡng hoặc dịch vụ dừng; tự động gửi email tới địa chỉ khai báo tại biến `ALERT_EMAIL` qua `msmtp` kèm cơ chế chống gửi trùng lặp (`ALERT_COOLDOWN=3600`).
+
+#### Xoay vòng nhật ký (`logrotate.sh`)
+Nén `gzip` các tệp nhật ký hoạt động, tạo lại tệp log rỗng giữ nguyên chủ sở hữu/phân quyền và chỉ giữ lại $N$ thế hệ mới nhất.
+
+```bash
+# Xoay vòng các tệp log trong /var/log/ops-toolkit/, giữ lại 7 bản nén gần nhất
+sudo /opt/ops-toolkit/logrotate.sh -d /var/log/ops-toolkit -k 7
+```
+
+- **Tham số chính:** `-d DIR` (thư mục chứa log), `-k N` (số bản nén giữ lại, mặc định `7`), `-s BYTES` (kích thước tối thiểu để xoay), `-z` (không nén gzip), `-T` (chế độ `copytruncate`), `-P CMD` (lệnh chạy sau khi xoay), `FILE...` (danh sách tệp cụ thể).
+
+---
+
+### 4. Lịch chạy tự động (Systemd Timers)
+
+Hệ thống tự động hóa các tác vụ định kỳ thông qua 3 bộ đôi `.service` và `.timer` trong `/etc/systemd/system/`:
+
+| Timer | Lịch chạy (`OnCalendar`) | Tác vụ thực thi |
+| :--- | :--- | :--- |
+| `lab-backup.timer` | Hằng ngày lúc `02:00:00` (`Persistent=true`) | Chạy `/opt/ops-toolkit/backup.sh` |
+| `lab-healthcheck.timer` | Định kỳ mỗi `5 phút` | Chạy `/opt/ops-toolkit/healthcheck.sh` |
+| `lab-logrotate.timer` | Hằng ngày (`daily`, trễ ngẫu nhiên tối đa 5 phút) | Chạy `/opt/ops-toolkit/logrotate.sh` |
+
+Kiểm tra trạng thái toàn bộ lịch chạy tự động:
+
+```bash
+systemctl list-timers --all 'lab-*'
+```
