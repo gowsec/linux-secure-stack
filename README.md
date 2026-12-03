@@ -234,4 +234,157 @@ linux-secure-stack/
 
 ## Tái tạo hệ thống
 
-_(Nhóm bổ sung các bước dựng lại hệ thống từ đầu khi hoàn thành.)_
+Quy trình dưới đây tái tạo toàn bộ hệ thống từ hai máy ảo Ubuntu 22.04.5 LTS trắng (`lab-web01` và `lab-backup01`) dựa trên mã nguồn trong kho lưu trữ này.
+
+### 1. Chuẩn bị máy ảo, snapshot gốc và VPN Tailscale
+- Cài đặt Ubuntu 22.04.5 LTS trên 2 VM (`lab-web01`: 2 vCPU, 2 GB RAM, 25 GB đĩa; `lab-backup01`: 2 vCPU, 2 GB RAM, 10 GB đĩa hệ điều hành + 10 GB đĩa phụ `/dev/sdb`), tạo tài khoản quản trị `sudo` cho các thành viên và chụp snapshot `01-base-os`.
+- Cài đặt Tailscale trên cả hai VM và tắt tự chèn luật netfilter để UFW trực tiếp kiểm soát lưu lượng VPN:
+
+```bash
+curl -fsSL [https://tailscale.com/install.sh](https://tailscale.com/install.sh) | sh
+sudo tailscale up
+sudo tailscale set --netfilter-mode=off
+```
+
+### 2. Cấu hình SSH hardening và phân vùng sao lưu trên VM2
+- Sao chép khóa công khai SSH (`ssh-copy-id`) của các thành viên lên cả hai VM trước khi tắt xác thực mật khẩu.
+- Trên VM1 (`lab-web01`), kéo mã nguồn và áp dụng cấu hình gia cố SSH:
+
+```bash
+sudo apt update && sudo apt install -y git
+sudo git clone <URL_REPO> /opt/linux-secure-stack
+cd /opt/linux-secure-stack
+sudo install -m 644 -o root -g root configs/ssh/01-hardening.conf /etc/ssh/sshd_config.d/
+sudo sshd -t && sudo systemctl reload ssh
+```
+
+- Trên VM2 (`lab-backup01`), định dạng đĩa phụ `/dev/sdb`, cấu hình tự động gắn kết qua UUID trong `/etc/fstab` và tạo tài khoản nhận sao lưu `backupuser`:
+
+```bash
+sudo mkfs.ext4 -L backup_disk /dev/sdb
+sudo mkdir -p /srv/backup
+UUID=$(sudo blkid -s UUID -o value /dev/sdb)
+echo "UUID=$UUID /srv/backup ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab
+sudo mount -a
+
+sudo adduser --disabled-password --gecos "" backupuser
+sudo mkdir -p /srv/backup/lab-web01 /home/backupuser/.ssh
+sudo chown -R backupuser:backupuser /srv/backup/lab-web01 /home/backupuser/.ssh
+sudo chmod 700 /home/backupuser/.ssh
+```
+
+### 3. Cài đặt và phân quyền PostgreSQL (VM1)
+Cài đặt PostgreSQL 14, khởi tạo cơ sở dữ liệu `labdb`, cấp quyền tối thiểu (`SELECT, INSERT`) cho role `labapp` và giới hạn kết nối trên địa chỉ loopback:
+
+```bash
+sudo apt install -y postgresql
+cd /opt/linux-secure-stack
+sudo -u postgres psql -f configs/db/init.sql
+sudo -u postgres psql -d labdb -f configs/db/grants.sql
+sudo cp configs/db/postgresql.conf configs/db/pg_hba.conf /etc/postgresql/14/main/
+sudo systemctl restart postgresql
+```
+
+### 4. Triển khai ứng dụng Flask/Gunicorn và dịch vụ systemd (VM1)
+Cài đặt môi trường ảo Python độc lập cho user hệ thống `labapp`, nạp biến môi trường từ tệp ngoài mã nguồn và kích hoạt dịch vụ:
+
+```bash
+sudo apt install -y python3-venv python3-pip
+sudo useradd -r -s /usr/sbin/nologin labapp
+sudo mkdir -p /opt/labapp /etc/labapp
+cd /opt/linux-secure-stack
+sudo cp -r app/* /opt/labapp/
+sudo python3 -m venv /opt/labapp/venv
+sudo /opt/labapp/venv/bin/pip install -r /opt/labapp/requirements.txt
+sudo chown -R labapp:labapp /opt/labapp
+
+# Tạo tệp biến môi trường và cập nhật mật khẩu DB_PASSWORD thực tế
+sudo install -m 600 -o root -g labapp configs/systemd/labapp.env.example /etc/labapp/labapp.env
+sudo install -m 644 configs/systemd/labapp.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now labapp
+```
+
+### 5. Cấu hình Nginx Reverse Proxy và chứng chỉ TLS tự ký (VM1)
+Sinh chứng chỉ X.509 tự ký kèm Subject Alternative Name (SAN) cho cả hai virtual host (`app.lab.local` và `status.lab.local`), cài đặt cấu hình Nginx và nạp lại dịch vụ:
+
+```bash
+sudo apt install -y nginx openssl
+sudo openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+  -subj "/CN=app.lab.local" \
+  -addext "subjectAltName=DNS:app.lab.local,DNS:status.lab.local" \
+  -out /etc/ssl/certs/lab-selfsigned.crt \
+  -keyout /etc/ssl/private/lab-selfsigned.key
+sudo chmod 600 /etc/ssl/private/lab-selfsigned.key
+
+cd /opt/linux-secure-stack
+sudo mkdir -p /var/www/status
+sudo cp -r web/status/* /var/www/status/ 2>/dev/null || true
+sudo cp configs/nginx/app.lab.local.conf configs/nginx/status.lab.local.conf /etc/nginx/sites-available/
+sudo ln -sf /etc/nginx/sites-available/app.lab.local.conf /etc/nginx/sites-enabled/
+sudo ln -sf /etc/nginx/sites-available/status.lab.local.conf /etc/nginx/sites-enabled/
+sudo rm -f /etc/nginx/sites-enabled/default
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+### 6. Cài đặt bộ công cụ `ops-toolkit`, cảnh báo SMTP và lịch chạy tự động (VM1)
+- Cài đặt các script vận hành, tạo khóa SSH sao lưu không mật khẩu sang VM2 (thêm khóa công khai `/root/.ssh/backup_ed25519.pub` vào `/home/backupuser/.ssh/authorized_keys` trên VM2) và bật 3 systemd timer:
+
+```bash
+sudo apt install -y rsync msmtp msmtp-mta shellcheck
+sudo mkdir -p /opt/ops-toolkit /etc/ops-toolkit /var/backups/labapp /var/log/ops-toolkit
+cd /opt/linux-secure-stack
+sudo install -m 755 scripts/*.sh /opt/ops-toolkit/
+sudo install -m 600 -o root -g root scripts/ops.conf.example /etc/ops-toolkit/ops.conf
+
+sudo ssh-keygen -t ed25519 -f /root/.ssh/backup_ed25519 -N ""
+
+sudo install -m 644 configs/systemd/lab-*.service configs/systemd/lab-*.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now lab-backup.timer lab-healthcheck.timer lab-logrotate.timer
+```
+
+- Tạo tệp `/etc/msmtprc` (`root:root`, quyền `600`) khai báo tài khoản SMTP cùng dòng `logfile /var/log/msmtp.log`, sau đó mở ngoại lệ AppArmor để `msmtp` ghi được nhật ký:
+
+```bash
+echo '/var/log/msmtp.log rwk,' | sudo tee -a /etc/apparmor.d/local/usr.bin.msmtp
+sudo apparmor_parser -r /etc/apparmor.d/usr.bin.msmtp
+sudo touch /var/log/msmtp.log && sudo chown root:sudo /var/log/msmtp.log && sudo chmod 660 /var/log/msmtp.log
+```
+
+### 7. Kích hoạt tường lửa UFW và tạo snapshot `02-hardening`
+- Trên VM1 (`lab-web01`), áp dụng bộ luật tường lửa chỉ mở cổng `22, 80, 443` trên giao diện `tailscale0`:
+
+```bash
+sudo apt install -y ufw
+sudo bash /opt/linux-secure-stack/configs/ufw/apply-ufw.sh
+```
+
+- Trên VM2 (`lab-backup01`), chỉ mở cổng SSH từ mạng VPN Tailscale:
+
+```bash
+sudo apt install -y ufw
+sudo ufw default deny incoming && sudo ufw default allow outgoing
+sudo ufw allow in on tailscale0 to any port 22 proto tcp
+sudo ufw --force enable
+```
+
+- Kiểm tra kết nối giữa hai VM qua IP Tailscale và chụp snapshot `02-hardening`.
+
+### 8. Kích hoạt Fail2ban, auditd và đánh giá bảo mật bằng Lynis (VM1)
+Cài đặt cơ chế tự động chặn tấn công dò mật khẩu SSH, bật kiểm toán truy cập tệp định danh và kiểm tra tổng thể hệ thống:
+
+```bash
+sudo apt install -y fail2ban auditd lynis
+cd /opt/linux-secure-stack
+
+sudo cp /etc/fail2ban/jail.conf /etc/fail2ban/jail.local
+sudo install -m 644 configs/fail2ban/sshd.local /etc/fail2ban/jail.d/
+sudo systemctl enable --now fail2ban
+
+sudo install -m 640 configs/auditd/50-identity-files.rules /etc/audit/rules.d/
+sudo augenrules --load && sudo systemctl enable --now auditd
+
+sudo lynis audit system --quick
+sudo /opt/ops-toolkit/healthcheck.sh --no-alert
+```
