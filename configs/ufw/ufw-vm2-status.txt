@@ -1,0 +1,24 @@
+===== HOSTNAME =====
+lab-backup01
+===== DATE =====
+2026-12-01 20:53:39
+===== UFW STATUS VERBOSE =====
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22/tcp on tailscale0       ALLOW IN    Anywhere                  
+22/tcp (v6) on tailscale0  ALLOW IN    Anywhere (v6)             
+===== UFW STATUS NUMBERED =====
+Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] 22/tcp on tailscale0       ALLOW IN    Anywhere                  
+[ 2] 22/tcp (v6) on tailscale0  ALLOW IN    Anywhere (v6)             
+===== UFW SHOW ADDED =====
+Added user rules (see 'ufw status' for running firewall):
+ufw allow in on tailscale0 to any port 22 proto tcp
